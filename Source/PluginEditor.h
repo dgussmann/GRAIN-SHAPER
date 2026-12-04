@@ -218,6 +218,11 @@ private:
     gsui::WaveformView waveform;
     juce::TextButton loadButton { "Load Sample" };
     juce::TextButton presetButton { "Init" }, savePresetButton { "Save Preset" };
+    juce::ComboBox modeBox;
+    juce::ToggleButton loopToggle { "Loop" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttachment;
+    void updateModeControls();
     void showPresetMenu();
     void savePreset();
     juce::Label sampleLabel, statusLabel;

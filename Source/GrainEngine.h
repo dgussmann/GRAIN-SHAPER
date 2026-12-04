@@ -12,14 +12,18 @@ namespace gs
     enum class ScanMode   { Freeze = 0, Forward, Backward, PingPong };
     enum class WindowType { Hann = 0, Tukey, Triangle, Hard };
     enum class FilterType { Off = 0, LowPass, HighPass, BandPass };
+    enum class EngineMode { Granular = 0, Sampler };
 
     juce::StringArray scanModeNames();
     juce::StringArray windowNames();
     juce::StringArray filterNames();
+    juce::StringArray engineModeNames();
 
     /** Every sound setting, as plain values (filled from the parameters once per block). */
     struct GrainParams
     {
+        EngineMode mode = EngineMode::Granular;
+        bool loop = true;             // Sampler mode: loop the region while the note is held
         float position = 0.0f;        // 0..1 within the region
         ScanMode scanMode = ScanMode::Freeze;
         float scanSpeed = 1.0f;       // x real time
@@ -105,9 +109,18 @@ namespace gs
             juce::uint32 order = 0;
             bool detuneFlip = false;
             double age = 0.0;              // output samples since note-on
+            // --- Sampler mode
+            double playA = -1.0, playB = 0.0;  // read positions (file frames, before the Position-lane offset)
+            double fadeA = 0.0, fadeB = 0.0;   // old read positions while crossfading after a jump
+            int fadeLeft = 0;
+            double lastOffset = 0.0;
+            float noteSemis = 0.0f;            // random pitch picked once per note
+            bool finished = false;             // one-shot reached the end of the region
+            double displayPos = -1.0;
             std::array<Grain, kMaxGrainsPerVoice> grains;
         };
 
+        void renderSamplerVoice (Voice&, const GrainParams&, const Modulation&, const std::vector<int>*, int numSamples, double lo, double hi);
         void startGrain (Voice& v, const GrainParams& p, const Modulation& mod, double regionLo, double regionHi);
         float windowAt (float phase, WindowType w) const noexcept;
 

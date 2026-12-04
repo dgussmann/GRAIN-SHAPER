@@ -191,7 +191,8 @@ void WaveformView::paint (Graphics& g)
 
     // spray zone around position
     const float px = normToX (rs + pos * (re - rs));
-    const float sprayW = spray * (x1 - x0);
+    const bool samplerMode = proc.apvts.getRawParameterValue (PID::engineMode)->load() > 0.5f;
+    const float sprayW = samplerMode ? 0.0f : spray * (x1 - x0);
     g.setColour (Pal::accent.withAlpha (0.10f));
     g.fillRect (Rectangle<float> (px - sprayW * 0.5f, area.getY(), sprayW, area.getHeight()));
 
@@ -319,6 +320,14 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
 
     addAndMakeVisible (loadButton);
     loadButton.onClick = [this] { openLoadDialog(); };
+    modeBox.addItemList (gs::engineModeNames(), 1);
+    modeBox.setTooltip ("Granular: play the sample as a cloud of grains. Sampler: plain sample playback, pitched by the keys. The Rhythm lanes work in both");
+    loopToggle.setTooltip ("Sampler mode: loop the region while the note is held (off = play once)");
+    addAndMakeVisible (modeBox);
+    addAndMakeVisible (loopToggle);
+    modeAttachment = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::engineMode, modeBox);
+    loopAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::loop, loopToggle);
+    modeBox.onChange = [this] { updateModeControls(); };
     addAndMakeVisible (presetButton);
     addAndMakeVisible (savePresetButton);
     presetButton.onClick = [this] { showPresetMenu(); };
@@ -374,6 +383,7 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
 
     proc.addChangeListener (this);
     updateSampleLabel();
+    updateModeControls();
     setSize (1120, 880);
 }
 
@@ -399,9 +409,24 @@ Choice& GrainShaperEditor::choice (const char* id, const char* caption)
     return *choices.back();
 }
 
+void GrainShaperEditor::updateModeControls()
+{
+    const bool sampler = modeBox.getSelectedItemIndex() == 1;
+    loopToggle.setVisible (sampler);
+    // grain-only controls do nothing in Sampler mode
+    for (auto* id : { PID::scanMode, PID::scanSpeed, PID::spray, PID::size, PID::density, PID::window })
+        if (auto* c = byId[id]) { c->setEnabled (! sampler); c->setAlpha (sampler ? 0.3f : 1.0f); }
+    if (auto* k = dynamic_cast<gsui::Knob*> (byId[PID::position]))
+        k->slider.setTooltip (sampler ? "Sampler mode: where playback starts in the region" : "Where in the region the grains read from");
+    if (auto* k = dynamic_cast<gsui::Knob*> (byId[PID::reverse]))
+        k->slider.setTooltip (sampler ? "Sampler mode: 50 % or more plays the sample backwards" : "Chance that a grain plays backwards");
+    repaint();
+}
+
 void GrainShaperEditor::changeListenerCallback (ChangeBroadcaster*)
 {
     updateSampleLabel();
+    updateModeControls();
     rhythm.refresh();
     waveform.repaint();
 }
@@ -522,13 +547,17 @@ void GrainShaperEditor::resized()
     auto area = getLocalBounds();
     auto header = area.removeFromTop (46).reduced (16, 9);
     header.removeFromLeft (190);
-    loadButton.setBounds (header.removeFromLeft (120));
-    header.removeFromLeft (12);
+    loadButton.setBounds (header.removeFromLeft (110));
+    header.removeFromLeft (10);
+    modeBox.setBounds (header.removeFromLeft (104));
+    header.removeFromLeft (6);
+    loopToggle.setBounds (header.removeFromLeft (64));
+    header.removeFromLeft (8);
     savePresetButton.setBounds (header.removeFromRight (104));
     header.removeFromRight (6);
     presetButton.setBounds (header.removeFromRight (200));
     header.removeFromRight (10);
-    statusLabel.setBounds (header.removeFromRight (180));
+
     sampleLabel.setBounds (header);
 
     area.reduce (12, 0);
@@ -536,6 +565,7 @@ void GrainShaperEditor::resized()
     keyboard.setKeyWidth ((float) keyboard.getWidth() / 50.0f); // C1..C8 = 50 white keys
 
     waveform.setBounds (area.removeFromTop (160));
+    statusLabel.setBounds (waveform.getBounds().reduced (14, 6).removeFromTop (18).removeFromRight (420));
     area.removeFromTop (8);
 
     sectionRects.clear();

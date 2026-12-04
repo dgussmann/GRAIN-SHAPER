@@ -7,6 +7,8 @@
 
 namespace PID
 {
+    inline constexpr const char* engineMode  = "engineMode";
+    inline constexpr const char* loop        = "loop";
     inline constexpr const char* position    = "position";
     inline constexpr const char* scanMode    = "scanMode";
     inline constexpr const char* scanSpeed   = "scanSpeed";

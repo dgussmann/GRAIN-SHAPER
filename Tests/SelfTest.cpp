@@ -430,6 +430,57 @@ int main (int argc, char** argv)
         check (ok, "Reese Maker preset sets the sound (detune, filter, envelope) and a moving filter lane");
     }
 
+    // 18. Sampler mode: plain playback, pitched by the keys, loop / one-shot, and the rhythm lanes still apply
+    {
+        auto sp = p; sp.mode = gs::EngineMode::Sampler; sp.position = 0.0f;
+        const double f60 = estimateFreq (render (sine, sp, 60, 1.0).audio, 48000.0, 4800);
+        const double f72 = estimateFreq (render (sine, sp, 72, 1.0).audio, 48000.0, 4800);
+        check (std::abs (f60 - 440.0) < 3.0 && std::abs (f72 - 880.0) < 6.0,
+               "Sampler mode plays the sample at its pitch, an octave up at C4 (" + String (f60, 1) + " / " + String (f72, 1) + " Hz)");
+
+        auto looped = render (sine, sp, 60, 3.0);          // 2 s sample, loop on
+        sp.loop = false;
+        auto oneShot = render (sine, sp, 60, 3.0);
+        check (looped.audio.getRMSLevel (0, 48000 * 2 + 4800, 24000) > 0.1f, "Sampler loop keeps playing past the end of the sample");
+        check (oneShot.audio.getRMSLevel (0, 48000 * 2 + 4800, 24000) < 1e-4f, "Sampler one-shot stops at the end of the region");
+
+        // volume lane gates the sampler in time
+        R::Modulator m; m.prepare (48000.0);
+        m.setTable (R::Volume, R::gate ({ 1, 1, 1, 1 }, 0.5f));
+        std::array<R::LaneRuntime, R::NumLanes> lanes;
+        lanes[R::Volume].on = true; lanes[R::Volume].cycleBeats = 4.0; lanes[R::Volume].gridSteps = 16; lanes[R::Volume].depth = 1.0f;
+        gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (sine); e.noteOn (60, 1.0f);
+        sp.loop = true;
+        const double bps = 120.0 / 60.0 / 48000.0;
+        AudioBuffer<float> out (2, 96000); out.clear();
+        for (int pos = 0; pos < 96000; pos += 32) e.render (out, pos, 32, sp, m.compute (pos * bps, lanes, 0, true, 32));
+        const float on = out.getRMSLevel (0, 25000, 10000), off = out.getRMSLevel (0, 37000, 10000);
+        check (on > 0.1f && off < on * 0.02f, "Volume lane gates Sampler mode (on " + String (on, 3) + ", off " + String (off, 5) + ")");
+
+        // trigger lane restarts the sample; position lane offsets the playhead
+        gs::GrainEngine e2; e2.prepare (48000.0, 512); e2.setSample (sine); e2.noteOn (60, 1.0f);
+        gs::Modulation mod;
+        AudioBuffer<float> o (2, 32);
+        for (int pos = 0; pos < 24000; pos += 32) { o.clear(); e2.render (o, 0, 32, sp, mod); }
+        const float before = e2.getPlayhead();
+        mod.triggerMode = true;
+        std::vector<int> hit { 0 };
+        o.clear(); e2.render (o, 0, 32, sp, mod, &hit);
+        const float after = e2.getPlayhead();
+        mod.triggerMode = false; mod.position = 0.25f;
+        o.clear(); e2.render (o, 0, 32, sp, mod);
+        const float shifted = e2.getPlayhead();
+        check (before > 0.2f && after < 0.01f && std::abs (shifted - 0.25f) < 0.01f,
+               "Trigger restarts the sample, Position lane jumps the playhead (" + String (before, 3) + " -> " + String (after, 3) + " -> " + String (shifted, 3) + ")");
+
+        // Detune in Sampler mode: two copies beat against each other
+        auto d = sp; d.detune = 24.0f; d.panSpread = 0.0f;
+        auto rr = render (sine, d, 60, 2.0);
+        float lo = 1e9f, hi = 0;
+        for (int i = 24000; i + 480 <= rr.audio.getNumSamples(); i += 480) { const float v = rr.audio.getRMSLevel (0, i, 480); lo = jmin (lo, v); hi = jmax (hi, v); }
+        check (hi > 0.3f && lo < hi * 0.2f, "Detune in Sampler mode makes deep beating (min " + String (lo, 3) + ", max " + String (hi, 3) + ")");
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

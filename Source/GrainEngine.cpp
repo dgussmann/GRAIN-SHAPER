@@ -5,6 +5,7 @@ namespace gs
     juce::StringArray scanModeNames() { return { "Freeze", "Forward", "Backward", "Ping-Pong" }; }
     juce::StringArray windowNames()   { return { "Smooth", "Tukey", "Triangle", "Hard" }; }
     juce::StringArray filterNames()   { return { "Off", "Low-pass", "High-pass", "Band-pass" }; }
+    juce::StringArray engineModeNames() { return { "Granular", "Sampler" }; }
 
     GrainEngine::GrainEngine()
     {
@@ -52,6 +53,9 @@ namespace gs
         v.velocity = juce::jlimit (0.05f, 1.0f, velocity);
         v.order = ++noteCounter;
         v.scanPos = -1.0;        // set from Position on the first render
+        v.playA = -1.0;          // Sampler mode: start from Position on the first render
+        v.fadeLeft = 0;
+        v.finished = false;
         v.scanDir = 1.0;
         v.age = 0.0;
         v.untilNextGrain = 0.0;  // first grain right away
@@ -152,6 +156,140 @@ namespace gs
         ++grainsStarted;
     }
 
+    //==============================================================================
+    // Sampler mode: plain sample playback, pitched by the keys. The rhythm lanes still act on it:
+    // Volume / Pan / Filter as usual, Pitch bends the playback rate, Position jumps the read point,
+    // Trigger hits restart the sample. Detune plays two copies of the sample slightly apart.
+    void GrainEngine::renderSamplerVoice (Voice& v, const GrainParams& p, const Modulation& mod,
+                                          const std::vector<int>* triggers, int numSamples, double lo, double hi)
+    {
+        const int sampleLen = sample->length();
+        const float* srcL = sample->audio.getReadPointer (0);
+        const float* srcR = sample->audio.getReadPointer (1);
+        const double regionLen = hi - lo;
+        const bool reversed = p.reverse >= 0.5f;
+        const double dir = reversed ? -1.0 : 1.0;
+        const double startFrame = lo + juce::jlimit (0.0, 1.0, (double) p.position) * regionLen;
+        const int fadeLen = std::max (16, (int) (hostRate * 0.004));
+
+        if (v.playA < 0.0)
+        {
+            v.playA = v.playB = startFrame;
+            v.lastOffset = (double) mod.position * regionLen;
+            v.noteSemis = (uni (rng) * 2.0f - 1.0f) * p.pitchRandom;
+            v.finished = false;
+        }
+
+        const float semis = p.pitch + p.fine * 0.01f + mod.pitch + v.noteSemis
+                          + (p.keyTrack ? (float) (v.note - 60) : 0.0f);
+        const double base = std::pow (2.0, semis / 12.0) * sample->sampleRate / hostRate;
+        const bool two = p.detune > 0.01f;
+        const double rA = base * (two ? std::pow (2.0, p.detune / 2400.0) : 1.0);
+        const double rB = base * std::pow (2.0, -p.detune / 2400.0);
+
+        // pan: the rhythm's Pan lane, with the two detune layers spread apart by Pan Spread
+        auto gains = [] (float pan, float& gl, float& gr)
+        {
+            const float a = (juce::jlimit (-1.0f, 1.0f, pan) + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+            gl = std::cos (a) * juce::MathConstants<float>::sqrt2;
+            gr = std::sin (a) * juce::MathConstants<float>::sqrt2;
+        };
+        float aL, aR, bL, bR;
+        gains (mod.pan - (two ? p.panSpread * 0.5f : 0.0f), aL, aR);
+        gains (mod.pan + p.panSpread * 0.5f, bL, bR);
+        const float layerGain = two ? 0.7f : 1.0f;
+
+        auto wrapRegion = [lo, hi, regionLen] (double x) { while (x >= hi) x -= regionLen; while (x < lo) x += regionLen; return x; };
+        auto read = [srcL, srcR, sampleLen] (double pos, float& l, float& r)
+        {
+            while (pos < 0.0) pos += sampleLen;
+            while (pos >= sampleLen) pos -= sampleLen;
+            const int i0 = (int) pos;
+            const int i1 = i0 + 1 < sampleLen ? i0 + 1 : 0;
+            const float f = (float) (pos - i0);
+            l = srcL[i0] + f * (srcL[i1] - srcL[i0]);
+            r = srcR[i0] + f * (srcR[i1] - srcR[i0]);
+        };
+        auto beginFade = [&v, fadeLen] (double fromA, double fromB) { v.fadeA = fromA; v.fadeB = fromB; v.fadeLeft = fadeLen; };
+
+        // a Position-lane jump moves the read point: crossfade from the old spot
+        const double offset = (double) mod.position * regionLen;
+        if (std::abs (offset - v.lastOffset) > 0.5)
+        {
+            beginFade (v.playA + v.lastOffset, v.playB + v.lastOffset);
+            v.lastOffset = offset;
+        }
+
+        size_t ti = 0;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            // Trigger lane: restart the sample on each hit
+            if (mod.triggerMode && triggers != nullptr)
+                while (ti < triggers->size() && (*triggers)[ti] <= i)
+                {
+                    if ((*triggers)[ti] == i)
+                    {
+                        if (! v.finished) beginFade (v.playA + offset, v.playB + offset);
+                        else v.fadeLeft = 0;
+                        v.playA = v.playB = startFrame;
+                        v.finished = false;
+                        ++grainsStarted;
+                    }
+                    ++ti;
+                }
+
+            const float env = v.env.getNextSample() * v.velocity;
+            float l = 0.0f, r = 0.0f;
+            if (! v.finished)
+            {
+                float sl, sr;
+                read (wrapRegion (v.playA + offset), sl, sr);
+                l += sl * aL * layerGain; r += sr * aR * layerGain;
+                if (two)
+                {
+                    read (wrapRegion (v.playB + offset), sl, sr);
+                    l += sl * bL * layerGain; r += sr * bR * layerGain;
+                }
+            }
+            if (v.fadeLeft > 0)
+            {
+                const float w = (float) v.fadeLeft / (float) fadeLen; // old read point fades out
+                float sl, sr;
+                read (v.fadeA, sl, sr);
+                const float fl = sl * aL * layerGain, fr = sr * aR * layerGain;
+                float gl = 0, gr = 0;
+                if (two) { read (v.fadeB, sl, sr); gl = sl * bL * layerGain; gr = sr * bR * layerGain; }
+                l = l * (1.0f - w) + (fl + gl) * w;
+                r = r * (1.0f - w) + (fr + gr) * w;
+                v.fadeA += rA * dir; v.fadeB += rB * dir;
+                --v.fadeLeft;
+            }
+            scratch.addSample (0, i, l * env);
+            scratch.addSample (1, i, r * env);
+
+            if (v.finished) continue;
+            v.playA += rA * dir;
+            v.playB += rB * dir;
+            // end of the region: loop (with a short crossfade) or stop
+            const bool past = reversed ? v.playA < lo : v.playA >= hi;
+            if (past)
+            {
+                if (p.loop)
+                {
+                    beginFade (v.playA + offset, v.playB + offset);
+                    v.playA -= dir * regionLen;
+                    v.playB -= dir * regionLen;
+                }
+                else
+                {
+                    beginFade (v.playA + offset, v.playB + offset);
+                    v.finished = true;
+                }
+            }
+        }
+        v.displayPos = wrapRegion (v.playA + offset);
+    }
+
     void GrainEngine::render (juce::AudioBuffer<float>& out, int start, int numSamples, const GrainParams& p,
                               const Modulation& mod, const std::vector<int>* triggers)
     {
@@ -196,6 +334,11 @@ namespace gs
                 v.scanPos = posFrames;
 
             triggerIndex = 0;
+            if (p.mode == EngineMode::Sampler)
+            {
+                renderSamplerVoice (v, p, mod, triggers, numSamples, lo, hi);
+            }
+            else
             for (int i = 0; i < numSamples; ++i)
             {
                 // --- scanning playhead
@@ -276,7 +419,7 @@ namespace gs
             else if ((int) v.order > newestVoiceOrder)
             {
                 newestVoiceOrder = (int) v.order;
-                double ph = v.scanPos + (double) mod.position * regionLen;
+                double ph = p.mode == EngineMode::Sampler ? v.displayPos : v.scanPos + (double) mod.position * regionLen;
                 while (ph >= hi) ph -= regionLen;
                 while (ph < lo)  ph += regionLen;
                 newestPlayhead = (float) (ph / sampleLen);
