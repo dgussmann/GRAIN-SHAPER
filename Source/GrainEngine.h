@@ -13,17 +13,20 @@ namespace gs
     enum class WindowType { Hann = 0, Tukey, Triangle, Hard };
     enum class FilterType { Off = 0, LowPass, HighPass, BandPass };
     enum class EngineMode { Granular = 0, Sampler };
+    enum class ScrubMode  { Tape = 0, KeepPitch, Blend };   // how the Position lane moves Sampler playback
 
     juce::StringArray scanModeNames();
     juce::StringArray windowNames();
     juce::StringArray filterNames();
     juce::StringArray engineModeNames();
+    juce::StringArray scrubModeNames();
 
     /** Every sound setting, as plain values (filled from the parameters once per block). */
     struct GrainParams
     {
         EngineMode mode = EngineMode::Granular;
         bool loop = true;             // Sampler mode: loop the region while the note is held
+        ScrubMode scrub = ScrubMode::Tape;
         float position = 0.0f;        // 0..1 within the region
         ScanMode scanMode = ScanMode::Freeze;
         float scanSpeed = 1.0f;       // x real time
@@ -114,6 +117,7 @@ namespace gs
             double fadeA = 0.0, fadeB = 0.0;   // old read positions while crossfading after a jump
             int fadeLeft = 0;
             double lastOffset = 0.0;
+            int sinceJump = 0;                 // output samples since the last Position jump (Keep Pitch)
             float noteSemis = 0.0f;            // random pitch picked once per note
             bool finished = false;             // one-shot reached the end of the region
             double displayPos = -1.0;

@@ -36,6 +36,7 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
 
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::engineMode, 1 }, "Mode", gs::engineModeNames(), 0));
     add (std::make_unique<AudioParameterBool> (ParameterID { PID::loop, 1 }, "Loop", true));
+    add (std::make_unique<AudioParameterChoice> (ParameterID { PID::scrubMode, 1 }, "Sampler Position Mode", gs::scrubModeNames(), 0));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::position, 1 }, "Position", NormalisableRange<float> (0, 1), 0.25f, pct));
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::scanMode, 1 }, "Scan", gs::scanModeNames(), 0));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::scanSpeed, 1 }, "Scan Speed", skewed (0.01f, 4.0f, 0.5f), 0.25f,
@@ -113,6 +114,7 @@ gs::GrainParams GrainShaperProcessor::currentParams() const
     gs::GrainParams p;
     p.mode        = (gs::EngineMode) (int) v (PID::engineMode);
     p.loop        = v (PID::loop) > 0.5f;
+    p.scrub       = (gs::ScrubMode) (int) v (PID::scrubMode);
     p.position    = v (PID::position);
     p.scanMode    = (gs::ScanMode) (int) v (PID::scanMode);
     p.scanSpeed   = v (PID::scanSpeed);

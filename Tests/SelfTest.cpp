@@ -481,6 +481,27 @@ int main (int argc, char** argv)
         check (hi > 0.3f && lo < hi * 0.2f, "Detune in Sampler mode makes deep beating (min " + String (lo, 3) + ", max " + String (hi, 3) + ")");
     }
 
+    // 19. Sampler Position switch: Tape Scrub bends pitch with a moving Position lane, Keep Pitch does not
+    {
+        auto freqWithRamp = [&] (gs::ScrubMode mode)
+        {
+            auto sp = p; sp.mode = gs::EngineMode::Sampler; sp.position = 0.0f; sp.scrub = mode;
+            gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (sine); e.noteOn (60, 1.0f);
+            AudioBuffer<float> out (2, 48000); out.clear();
+            gs::Modulation mod;
+            for (int pos = 0; pos < 48000; pos += 32)
+            {
+                mod.position = 0.25f * (float) pos / 48000.0f;  // +25 % of a 2 s region per second = 1.5x speed
+                e.render (out, pos, 32, sp, mod);
+            }
+            return estimateFreq (out, 48000.0, 4800);
+        };
+        const double tape = freqWithRamp (gs::ScrubMode::Tape), keep = freqWithRamp (gs::ScrubMode::KeepPitch);
+        freqWithRamp (gs::ScrubMode::Blend);
+        check (std::abs (tape - 660.0) < 25.0, "Tape Scrub: a rising Position lane speeds playback up 1.5x (" + String (tape, 1) + " Hz)");
+        check (std::abs (keep - 440.0) < 25.0, "Keep Pitch: the same Position lane leaves the pitch at 440 Hz (" + String (keep, 1) + " Hz)");
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

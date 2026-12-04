@@ -220,6 +220,8 @@ private:
     juce::TextButton presetButton { "Init" }, savePresetButton { "Save Preset" };
     juce::ComboBox modeBox;
     juce::ToggleButton loopToggle { "Loop" };
+    juce::ComboBox scrubBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> scrubAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttachment;
     void updateModeControls();

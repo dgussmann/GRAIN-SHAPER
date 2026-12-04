@@ -325,6 +325,11 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
     loopToggle.setTooltip ("Sampler mode: loop the region while the note is held (off = play once)");
     addAndMakeVisible (modeBox);
     addAndMakeVisible (loopToggle);
+    scrubBox.addItemList (gs::scrubModeNames(), 1);
+    scrubBox.setTooltip ("Sampler mode - how the Position rhythm lane moves playback. Tape Scrub: smooth moves bend speed and pitch like tape. "
+                         "Keep Pitch: moves become small jumps, pitch never changes. Jump & Blend: every move is a crossfaded jump");
+    addAndMakeVisible (scrubBox);
+    scrubAttachment = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::scrubMode, scrubBox);
     modeAttachment = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::engineMode, modeBox);
     loopAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::loop, loopToggle);
     modeBox.onChange = [this] { updateModeControls(); };
@@ -413,6 +418,7 @@ void GrainShaperEditor::updateModeControls()
 {
     const bool sampler = modeBox.getSelectedItemIndex() == 1;
     loopToggle.setVisible (sampler);
+    scrubBox.setVisible (sampler);
     // grain-only controls do nothing in Sampler mode
     for (auto* id : { PID::scanMode, PID::scanSpeed, PID::spray, PID::size, PID::density, PID::window })
         if (auto* c = byId[id]) { c->setEnabled (! sampler); c->setAlpha (sampler ? 0.3f : 1.0f); }
@@ -551,7 +557,8 @@ void GrainShaperEditor::resized()
     header.removeFromLeft (10);
     modeBox.setBounds (header.removeFromLeft (104));
     header.removeFromLeft (6);
-    loopToggle.setBounds (header.removeFromLeft (64));
+    loopToggle.setBounds (header.removeFromLeft (62));
+    scrubBox.setBounds (header.removeFromLeft (124));
     header.removeFromLeft (8);
     savePresetButton.setBounds (header.removeFromRight (104));
     header.removeFromRight (6);

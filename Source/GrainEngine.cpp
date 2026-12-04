@@ -6,6 +6,7 @@ namespace gs
     juce::StringArray windowNames()   { return { "Smooth", "Tukey", "Triangle", "Hard" }; }
     juce::StringArray filterNames()   { return { "Off", "Low-pass", "High-pass", "Band-pass" }; }
     juce::StringArray engineModeNames() { return { "Granular", "Sampler" }; }
+    juce::StringArray scrubModeNames()  { return { "Tape Scrub", "Keep Pitch", "Jump & Blend" }; }
 
     GrainEngine::GrainEngine()
     {
@@ -212,17 +213,38 @@ namespace gs
         };
         auto beginFade = [&v, fadeLen] (double fromA, double fromB) { v.fadeA = fromA; v.fadeB = fromB; v.fadeLeft = fadeLen; };
 
-        // a Position-lane jump moves the read point: crossfade from the old spot
-        const double offset = (double) mod.position * regionLen;
-        if (std::abs (offset - v.lastOffset) > 0.5)
+        // How the Position lane moves the read point (Position switch):
+        //  Tape Scrub   - small moves glide the playhead (speed/pitch bends like tape), big jumps crossfade
+        //  Keep Pitch   - moves are applied as crossfaded jumps at most every 30 ms: pitch never bends
+        //  Jump & Blend - every move is a crossfaded jump
+        const double target = (double) mod.position * regionLen;
+        const double delta = target - v.lastOffset;
+        double glideFrom = v.lastOffset;   // Tape Scrub: offset ramps from here to target over this block
+        bool glide = false;
+        v.sinceJump += numSamples;
+        if (std::abs (delta) > 0.5)
         {
-            beginFade (v.playA + v.lastOffset, v.playB + v.lastOffset);
-            v.lastOffset = offset;
+            const double bigJump = sample->sampleRate * 0.03 + std::abs (rA) * numSamples * 2.0;
+            if (p.scrub == ScrubMode::Tape && std::abs (delta) < bigJump)
+            {
+                glide = true;
+                v.lastOffset = target;
+            }
+            else if (p.scrub != ScrubMode::KeepPitch || v.sinceJump >= (int) (hostRate * 0.03) || std::abs (delta) >= bigJump)
+            {
+                beginFade (v.playA + v.lastOffset, v.playB + v.lastOffset);
+                v.lastOffset = target;
+                v.sinceJump = 0;
+            }
         }
+        const double held = v.lastOffset;
+        double offset = held;
 
         size_t ti = 0;
         for (int i = 0; i < numSamples; ++i)
         {
+            if (glide) offset = glideFrom + (held - glideFrom) * (double) (i + 1) / (double) numSamples;
+
             // Trigger lane: restart the sample on each hit
             if (mod.triggerMode && triggers != nullptr)
                 while (ti < triggers->size() && (*triggers)[ti] <= i)
