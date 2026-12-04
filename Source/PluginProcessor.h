@@ -16,6 +16,7 @@ namespace PID
     inline constexpr const char* pitch       = "pitch";
     inline constexpr const char* fine        = "fine";
     inline constexpr const char* pitchRandom = "pitchRandom";
+    inline constexpr const char* detune      = "detune";
     inline constexpr const char* keyTrack    = "keyTrack";
     inline constexpr const char* window      = "window";
     inline constexpr const char* reverse     = "reverse";
@@ -91,6 +92,13 @@ public:
     void applyPattern (const gs::rhythm::Pattern& p);
     void setParam (const juce::String& id, float value);
     static juce::File userRhythmFolder();
+
+    // ---- whole-instrument presets: sample + every parameter + rhythm (.gspreset)
+    static juce::File userPresetFolder();
+    juce::Result savePresetFile (const juce::File& file, const juce::String& name);
+    juce::Result loadPresetFile (const juce::File& file);
+    void applySoundDesign (const gs::rhythm::PresetDef& d);  // factory sound (keeps the sample)
+    juce::String getPresetName() const { return presetName; }
     bool hostIsPlaying() const noexcept { return hostPlaying.load(); }
     double currentBpm() const noexcept { return bpm.load(); }
     gs::GrainParams currentParams() const;
@@ -101,6 +109,9 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void setSampleInternal (gs::SamplePtr s);
+    std::unique_ptr<juce::XmlElement> createStateXml();
+    bool applyStateXml (const juce::XmlElement& xml);
+    juce::String presetName { "Init" };
     void timerCallback() override;
     void rebake (int lane);
 

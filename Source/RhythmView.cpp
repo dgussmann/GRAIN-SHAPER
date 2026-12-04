@@ -7,7 +7,7 @@ namespace R = gs::rhythm;
 //==============================================================================
 LaneTab::LaneTab (GrainShaperProcessor& p, int l) : proc (p), lane (l)
 {
-    setTooltip ("Click to edit this lane. Click the dot or double-click to turn the lane on/off.");
+    setTooltip ("Click to edit this lane. Click it again (or click its dot) to turn the lane on/off.");
     setMouseCursor (MouseCursor::PointingHandCursor);
 }
 
@@ -22,13 +22,17 @@ void LaneTab::toggleLane()
 
 void LaneTab::mouseDown (const MouseEvent& e)
 {
+    if (e.getNumberOfClicks() > 1) return;               // the second click of a double-click: handled below
+    wasSelectedOnPress = selected;
     if (led().expanded (6.0f).contains (e.position)) { toggleLane(); return; }
-    if (onSelect) onSelect (lane);
+    if (selected) toggleLane();                           // clicking the lane you are on switches it on/off
+    else if (onSelect) onSelect (lane);                   // otherwise show this lane for editing
 }
 
 void LaneTab::mouseDoubleClick (const MouseEvent& e)
 {
-    if (! led().expanded (6.0f).contains (e.position)) toggleLane();
+    // double-clicking a lane you were not on: select it (first click) and switch it on/off (here)
+    if (! wasSelectedOnPress && ! led().expanded (6.0f).contains (e.position)) toggleLane();
 }
 
 void LaneTab::paint (Graphics& g)
@@ -643,6 +647,8 @@ void RhythmView::showPresetsMenu()
             const auto& d = R::factoryPresets()[(size_t) (r - 1)];
             pat = d.pattern;
             name = d.name;
+            for (auto& [id, value] : d.sound)
+                proc.setParam (id, value);
         }
         proc.applyPattern (pat);
         presetName = name;

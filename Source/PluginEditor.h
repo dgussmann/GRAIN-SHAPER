@@ -101,6 +101,7 @@ namespace gsui
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
         bool selected = false;
+        bool wasSelectedOnPress = false;
         std::function<void (int)> onSelect;
     private:
         juce::Rectangle<float> led() const;
@@ -216,6 +217,9 @@ private:
 
     gsui::WaveformView waveform;
     juce::TextButton loadButton { "Load Sample" };
+    juce::TextButton presetButton { "Init" }, savePresetButton { "Save Preset" };
+    void showPresetMenu();
+    void savePreset();
     juce::Label sampleLabel, statusLabel;
     juce::ToggleButton keyTrack { "Key Track" };
     juce::TooltipWindow tooltips { this, 600 };

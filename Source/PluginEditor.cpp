@@ -319,6 +319,12 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
 
     addAndMakeVisible (loadButton);
     loadButton.onClick = [this] { openLoadDialog(); };
+    addAndMakeVisible (presetButton);
+    addAndMakeVisible (savePresetButton);
+    presetButton.onClick = [this] { showPresetMenu(); };
+    savePresetButton.onClick = [this] { savePreset(); };
+    presetButton.setTooltip ("Instrument presets: the sample, every knob and the whole rhythm");
+    savePresetButton.setTooltip ("Save the sample, every knob and the whole rhythm as a preset");
 
     sampleLabel.setFont (FontOptions (14.0f));
     sampleLabel.setColour (Label::textColourId, Pal::text);
@@ -341,6 +347,7 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
     knob (PID::pitch, "Pitch");
     knob (PID::fine, "Fine");
     knob (PID::pitchRandom, "Random");
+    knob (PID::detune, "Detune");
     knob (PID::panSpread, "Pan Spread");
     knob (PID::width, "Width");
     // ENVELOPE / FILTER / OUTPUT
@@ -399,8 +406,68 @@ void GrainShaperEditor::changeListenerCallback (ChangeBroadcaster*)
     waveform.repaint();
 }
 
+void GrainShaperEditor::showPresetMenu()
+{
+    PopupMenu menu, factory, user;
+    const auto& list = gs::rhythm::factoryPresets();
+    for (int i = 0; i < (int) list.size(); ++i)
+        if (! list[(size_t) i].sound.empty())
+            factory.addItem (1 + i, list[(size_t) i].name);
+    auto files = GrainShaperProcessor::userPresetFolder().findChildFiles (File::findFiles, false, "*.gspreset");
+    files.sort();
+    for (int i = 0; i < files.size(); ++i) user.addItem (1000 + i, files[i].getFileNameWithoutExtension());
+    if (files.isEmpty()) user.addItem (-1, "(none saved yet)", false);
+    menu.addSectionHeader ("Sound designs (keep your sample)");
+    menu.addSubMenu ("Factory", factory);
+    menu.addSectionHeader ("Full presets (sample + settings)");
+    menu.addSubMenu ("My Presets", user);
+    menu.addItem (900, "Open preset file...");
+    menu.addItem (901, "Show presets folder");
+    menu.showMenuAsync (PopupMenu::Options().withTargetComponent (presetButton), [this, files] (int r)
+    {
+        if (r <= 0) return;
+        if (r == 901) { auto f = GrainShaperProcessor::userPresetFolder(); f.createDirectory(); f.revealToUser(); return; }
+        if (r == 900)
+        {
+            chooser = std::make_unique<FileChooser> ("Open a Grain Shaper preset", GrainShaperProcessor::userPresetFolder(), "*.gspreset");
+            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
+            {
+                auto f = fc.getResult();
+                if (f == File()) return;
+                auto res = proc.loadPresetFile (f);
+                statusLabel.setText (res.wasOk() ? String() : res.getErrorMessage(), dontSendNotification);
+            });
+            return;
+        }
+        if (r >= 1000)
+        {
+            auto res = proc.loadPresetFile (files[r - 1000]);
+            statusLabel.setText (res.wasOk() ? String() : res.getErrorMessage(), dontSendNotification);
+            return;
+        }
+        proc.applySoundDesign (gs::rhythm::factoryPresets()[(size_t) (r - 1)]);
+    });
+}
+
+void GrainShaperEditor::savePreset()
+{
+    auto* w = new AlertWindow ("Save Preset", "Saves the sample, every knob and the whole rhythm.\nName:", MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", proc.getPresetName() == "Init" ? String ("My Preset") : proc.getPresetName());
+    w->addButton ("Save", 1, KeyPress (KeyPress::returnKey));
+    w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
+    w->enterModalState (true, ModalCallbackFunction::create ([this, w] (int result)
+    {
+        if (result != 1) return;
+        const auto name = File::createLegalFileName (w->getTextEditorContents ("name").trim());
+        if (name.isEmpty()) return;
+        auto res = proc.savePresetFile (GrainShaperProcessor::userPresetFolder().getChildFile (name + ".gspreset"), name);
+        statusLabel.setText (res.wasOk() ? String() : res.getErrorMessage(), dontSendNotification);
+    }), true);
+}
+
 void GrainShaperEditor::updateSampleLabel()
 {
+    presetButton.setButtonText (proc.getPresetName() + String::fromUTF8 ("  \xe2\x96\xbe"));
     if (auto s = proc.getSample())
         sampleLabel.setText (s->name + "   " + String (s->seconds(), 2) + " s   "
                              + String (roundToInt (s->sampleRate)) + " Hz", dontSendNotification);
@@ -457,7 +524,11 @@ void GrainShaperEditor::resized()
     header.removeFromLeft (190);
     loadButton.setBounds (header.removeFromLeft (120));
     header.removeFromLeft (12);
-    statusLabel.setBounds (header.removeFromRight (320));
+    savePresetButton.setBounds (header.removeFromRight (104));
+    header.removeFromRight (6);
+    presetButton.setBounds (header.removeFromRight (200));
+    header.removeFromRight (10);
+    statusLabel.setBounds (header.removeFromRight (180));
     sampleLabel.setBounds (header);
 
     area.reduce (12, 0);
@@ -499,7 +570,7 @@ void GrainShaperEditor::resized()
                                             { "SPACE", { PID::panSpread, PID::width }, 2 },
                                             { "OUTPUT", { PID::volume }, 1.1f } });
     area.removeFromTop (8);
-    layoutRow (area.removeFromTop (rowH), { { "PITCH", { PID::pitch, PID::fine, PID::pitchRandom, PID::keyTrack }, 4 },
+    layoutRow (area.removeFromTop (rowH), { { "PITCH", { PID::pitch, PID::fine, PID::pitchRandom, PID::detune, PID::keyTrack }, 5 },
                                             { "ENVELOPE", { PID::attack, PID::decay, PID::sustain, PID::release }, 4 },
                                             { "FILTER", { PID::filterType, PID::cutoff, PID::resonance }, 3 } });
     area.removeFromTop (8);

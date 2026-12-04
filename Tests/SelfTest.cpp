@@ -401,6 +401,35 @@ int main (int argc, char** argv)
         check (hits == 5 && e516[0] > 0.5f, "euclidean 5/16 has 5 evenly spread hits");
     }
 
+    // 17. Reese Maker: detuned grain layers beat against each other
+    {
+        // strength of the amplitude envelope at the expected beat frequency (two layers 24 cents apart at 440 Hz)
+        auto beatStrength = [&] (float detune)
+        {
+            auto q = p; q.detune = detune; q.density = 120; q.sizeMs = 85; q.panSpread = 0;
+            auto r = render (sine, q, 60, 3.0);
+            std::vector<double> env;
+            for (int i = 24000; i + 480 <= r.audio.getNumSamples(); i += 480) env.push_back (r.audio.getRMSLevel (0, i, 480));
+            double mean = 0; for (double e : env) mean += e; mean /= (double) env.size();
+            const double fBeat = 440.0 * (std::pow (2.0, 12.0 / 1200.0) - std::pow (2.0, -12.0 / 1200.0)); // ~6.1 Hz
+            double re = 0, im = 0;
+            for (size_t i = 0; i < env.size(); ++i)
+            {
+                const double t = (double) i / 100.0; // envelope sampled at 100 Hz
+                re += (env[i] - mean) * std::cos (MathConstants<double>::twoPi * fBeat * t);
+                im += (env[i] - mean) * std::sin (MathConstants<double>::twoPi * fBeat * t);
+            }
+            return std::sqrt (re * re + im * im) / (double) env.size() / std::max (1e-9, mean);
+        };
+        const double plain = beatStrength (0.0f), reese = beatStrength (24.0f);
+        check (reese > 0.15 && reese > plain * 3.0, "Detune makes the Reese beating at ~6 Hz (" + String (plain, 3) + " -> " + String (reese, 3) + ")");
+        const R::PresetDef* found = nullptr;
+        for (auto& d : R::factoryPresets()) if (d.name == "Reese Maker") found = &d;
+        bool ok = found != nullptr && found->pattern.lanes[R::Filter].on && ! found->sound.empty();
+        if (ok) { bool hasDetune = false; for (auto& [id, v] : found->sound) if (id == "detune" && v > 10.0f) hasDetune = true; ok = hasDetune; }
+        check (ok, "Reese Maker preset sets the sound (detune, filter, envelope) and a moving filter lane");
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

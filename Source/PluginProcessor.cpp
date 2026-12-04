@@ -49,6 +49,8 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
                                                 fmt ([] (float v) { return String (roundToInt (v)) + " ct"; })));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::pitchRandom, 1 }, "Random Pitch", NormalisableRange<float> (0, 12), 0.0f,
                                                 fmt ([] (float v) { return String::fromUTF8 ("\xc2\xb1") + String (v, 1) + " st"; })));
+    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::detune, 1 }, "Detune", NormalisableRange<float> (0, 100), 0.0f,
+                                                fmt ([] (float v) { return String (roundToInt (v)) + " ct"; })));
     add (std::make_unique<AudioParameterBool> (ParameterID { PID::keyTrack, 1 }, "Key Track", true));
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::window, 1 }, "Window", gs::windowNames(), 0));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::reverse, 1 }, "Reverse", NormalisableRange<float> (0, 1), 0.0f, pct));
@@ -116,6 +118,7 @@ gs::GrainParams GrainShaperProcessor::currentParams() const
     p.pitch       = v (PID::pitch);
     p.fine        = v (PID::fine);
     p.pitchRandom = v (PID::pitchRandom);
+    p.detune      = v (PID::detune);
     p.keyTrack    = v (PID::keyTrack) > 0.5f;
     p.window      = (gs::WindowType) (int) v (PID::window);
     p.reverse     = v (PID::reverse);
@@ -275,7 +278,14 @@ gs::SamplePtr GrainShaperProcessor::getSample() const
 
 void GrainShaperProcessor::getStateInformation (MemoryBlock& dest)
 {
+    if (auto xml = createStateXml())
+        copyXmlToBinary (*xml, dest);
+}
+
+std::unique_ptr<XmlElement> GrainShaperProcessor::createStateXml()
+{
     auto state = apvts.copyState();
+    state.setProperty ("presetName", presetName, nullptr);
     ValueTree sampleTree ("SAMPLE");
     if (auto s = getSample())
     {
@@ -289,16 +299,20 @@ void GrainShaperProcessor::getStateInformation (MemoryBlock& dest)
         rhythmTree.removeProperty ("swing", nullptr); // swing, rates, depths etc. live in the parameters
         state.appendChild (rhythmTree, nullptr);
     }
-    if (auto xml = state.createXml())
-        copyXmlToBinary (*xml, dest);
+    return state.createXml();
 }
 
 void GrainShaperProcessor::setStateInformation (const void* data, int size)
 {
-    auto xml = getXmlFromBinary (data, size);
-    if (xml == nullptr) return;
-    auto state = ValueTree::fromXml (*xml);
-    if (! state.hasType (apvts.state.getType())) return;
+    if (auto xml = getXmlFromBinary (data, size))
+        applyStateXml (*xml);
+}
+
+bool GrainShaperProcessor::applyStateXml (const XmlElement& xml)
+{
+    auto state = ValueTree::fromXml (xml);
+    if (! state.hasType (apvts.state.getType())) return false;
+    presetName = state.getProperty ("presetName", presetName).toString();
 
     auto sampleTree = state.getChildWithName ("SAMPLE");
     state.removeChild (sampleTree, nullptr);
@@ -326,6 +340,62 @@ void GrainShaperProcessor::setStateInformation (const void* data, int size)
                               File::isAbsolutePath (path) ? File (path) : File(), s).wasOk())
             setSampleInternal (s);
     }
+    sendChangeMessage();
+    return true;
+}
+
+//==============================================================================
+File GrainShaperProcessor::userPresetFolder()
+{
+    return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Grain Shaper").getChildFile ("Presets");
+}
+
+Result GrainShaperProcessor::savePresetFile (const File& file, const String& name)
+{
+    presetName = name;
+    auto xml = createStateXml();
+    if (xml == nullptr) return Result::fail ("Could not create the preset");
+    file.getParentDirectory().createDirectory();
+    MemoryOutputStream text;
+    xml->writeTo (text);
+    FileOutputStream out (file);
+    if (! out.openedOk()) return Result::fail ("Could not write " + file.getFullPathName());
+    out.setPosition (0);
+    out.truncate();
+    {
+        GZIPCompressorOutputStream gz (out, 6);
+        gz.write (text.getData(), text.getDataSize());
+    }
+    sendChangeMessage();
+    return Result::ok();
+}
+
+Result GrainShaperProcessor::loadPresetFile (const File& file)
+{
+    MemoryBlock raw;
+    if (! file.loadFileAsData (raw)) return Result::fail ("Could not read " + file.getFileName());
+    String text;
+    {
+        MemoryInputStream in (raw, false);
+        GZIPDecompressorInputStream gz (in);
+        text = gz.readEntireStreamAsString();
+    }
+    if (! text.trimStart().startsWith ("<")) text = raw.toString(); // also accept plain XML
+    auto xml = parseXML (text);
+    if (xml == nullptr || ! applyStateXml (*xml))
+        return Result::fail (file.getFileName() + " is not a Grain Shaper preset");
+    presetName = file.getFileNameWithoutExtension();
+    sendChangeMessage();
+    return Result::ok();
+}
+
+void GrainShaperProcessor::applySoundDesign (const gs::rhythm::PresetDef& d)
+{
+    for (auto& [id, value] : d.sound)
+        setParam (id, value);
+    applyPattern (d.pattern);
+    presetName = d.name;
+    sendChangeMessage();
 }
 
 //==============================================================================

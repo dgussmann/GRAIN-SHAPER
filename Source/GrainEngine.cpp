@@ -53,6 +53,7 @@ namespace gs
         v.order = ++noteCounter;
         v.scanPos = -1.0;        // set from Position on the first render
         v.scanDir = 1.0;
+        v.age = 0.0;
         v.untilNextGrain = 0.0;  // first grain right away
         v.env.reset();
         v.env.noteOn();
@@ -118,11 +119,25 @@ namespace gs
 
         const float semis = p.pitch + p.fine * 0.01f + mod.pitch
                           + (p.keyTrack ? (float) (v.note - 60) : 0.0f)
-                          + (uni (rng) * 2.0f - 1.0f) * p.pitchRandom;
+                          + (uni (rng) * 2.0f - 1.0f) * p.pitchRandom
+                          + (v.detuneFlip ? 0.5f : -0.5f) * p.detune * 0.01f;
+        v.detuneFlip = ! v.detuneFlip;
         const double ratio = std::pow (2.0, semis / 12.0) * (sample->sampleRate / hostRate);
 
         const bool reversed = uni (rng) < p.reverse;
         const int length = std::max (16, (int) (p.sizeMs * 0.001 * hostRate));
+
+        if (p.detune > 0.01f)
+        {
+            // Unison / Reese: each detuned layer reads the sample continuously at its own speed
+            // (looping a short window around the read point), so the layers stay phase-coherent
+            // and drift against each other: the classic slow beating of two detuned oscillators.
+            const double window = juce::jlimit (64.0, regionLen, 8.0 * length * ratio);
+            const double travel = std::fmod (ratio * v.age, window);
+            centre += travel - window * 0.5;
+            while (centre < lo) centre += regionLen;
+            while (centre >= hi) centre -= regionLen;
+        }
 
         g->active = true;
         g->length = length;
@@ -224,6 +239,7 @@ namespace gs
                 }
 
                 // --- play grains
+                v.age += 1.0;
                 const float env = v.env.getNextSample() * v.velocity;
                 float l = 0.0f, r = 0.0f;
                 for (auto& g : v.grains)

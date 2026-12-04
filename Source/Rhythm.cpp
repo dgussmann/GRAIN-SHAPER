@@ -548,6 +548,44 @@ namespace gs::rhythm
             const auto pump = Points { { 0, 0, -0.7f }, { 0.55f, 1, 0 }, { 1, 1, 0 } };
             const auto g16 = std::vector<float> (16, 1.0f);
 
+            // ---- full sound designs: set the grain engine as well as the rhythm
+            {
+                auto free = [&] (Points pts, float hz, float depth, float smooth)
+                {
+                    auto s = lane (std::move (pts), "Free (Hz)", "1/16", depth, smooth);
+                    s.hz = hz;
+                    return s;
+                };
+                add ("Sound Designs", "Reese Maker", {
+                    // slow "talking" low-pass movement, gentle drift through the sample, a touch of stereo motion
+                    { Filter,   free (sine(), 0.23f, 1.6f, 40.0f) },
+                    { Position, free (sine(), 0.07f, 0.08f, 120.0f) },
+                    { Pan,      free (sine(), 0.41f, 0.15f, 60.0f) } });
+                v.back().sound = {
+                    { "scanMode", 0.0f },        // Freeze: a steady tone from one spot of any sample
+                    { "spray", 0.015f },
+                    { "size", 85.0f },
+                    { "density", 120.0f },       // dense overlap turns any sample into a sustained tone
+                    { "window", 0.0f },          // Smooth
+                    { "reverse", 0.0f },
+                    { "pitch", -12.0f },         // bass register
+                    { "fine", 0.0f },
+                    { "pitchRandom", 0.0f },
+                    { "detune", 24.0f },         // two layers ~24 cents apart: the Reese beating
+                    { "keyTrack", 1.0f },
+                    { "panSpread", 0.12f },
+                    { "width", 0.55f },          // keep the low end fairly centred
+                    { "attack", 0.006f },
+                    { "decay", 0.3f },
+                    { "sustain", 1.0f },
+                    { "release", 0.25f },
+                    { "filterType", 1.0f },      // Low-pass
+                    { "cutoff", 950.0f },
+                    { "resonance", 0.35f },
+                    { "volume", -4.0f },
+                    { "rhythmMode", 1.0f } };    // Retrigger: the movement restarts with each new note
+            }
+
             // ---- moving the playhead
             add ("Playhead", "Jump Around 16ths", {
                 { Position, lane (steps ({ .5f, .5f, .8f, .2f, .5f, .65f, .1f, .9f, .5f, .5f, .3f, .7f, .95f, .4f, .15f, .6f }), "1 bar") },

@@ -80,7 +80,13 @@ namespace gs::rhythm
     juce::ValueTree patternToTree (const Pattern&);
     Pattern patternFromTree (const juce::ValueTree&);
 
-    struct PresetDef { juce::String group, name; Pattern pattern; };
+    struct PresetDef
+    {
+        juce::String group, name;
+        Pattern pattern;
+        /** Optional sound settings (parameter id -> value) for full-sound presets. Empty = rhythm only. */
+        std::vector<std::pair<juce::String, float>> sound;
+    };
     const std::vector<PresetDef>& factoryPresets();
 
     struct ShapeDef { juce::String group, name; };

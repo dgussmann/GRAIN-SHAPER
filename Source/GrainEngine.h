@@ -29,6 +29,7 @@ namespace gs
         float pitch = 0.0f;           // semitones
         float fine = 0.0f;            // cents
         float pitchRandom = 0.0f;     // +/- semitones
+        float detune = 0.0f;          // cents between two alternating grain layers (unison / Reese)
         bool keyTrack = true;
         WindowType window = WindowType::Hann;
         float reverse = 0.0f;         // 0..1 chance
@@ -102,6 +103,8 @@ namespace gs
             double scanDir = 1.0;
             double untilNextGrain = 0.0;   // output samples
             juce::uint32 order = 0;
+            bool detuneFlip = false;
+            double age = 0.0;              // output samples since note-on
             std::array<Grain, kMaxGrainsPerVoice> grains;
         };
 
