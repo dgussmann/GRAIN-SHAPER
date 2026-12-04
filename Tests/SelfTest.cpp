@@ -668,6 +668,23 @@ int main (int argc, char** argv)
         }
     }
 
+    // 30. dropped file links (as text) and broader file types
+    {
+        auto f = tmp.getChildFile ("gs drop test.wav");
+        {
+            WavAudioFormat wav;
+            std::unique_ptr<AudioFormatWriter> w (wav.createWriterFor (new FileOutputStream (f), 44100.0, 1, 16, {}, 0));
+            AudioBuffer<float> mono (1, 4410); mono.clear();
+            w->writeFromAudioSampleBuffer (mono, 0, 4410);
+        }
+        const auto url = URL (f).toString (false);
+        check (gs::audioFileFromDragText (url) == f, "a dropped file:// link is recognised (" + url + ")");
+        check (gs::audioFileFromDragText ("\"" + f.getFullPathName() + "\"\n") == f, "a dropped quoted path is recognised");
+        check (gs::audioFileFromDragText ("hello") == File() && gs::isAudioFile ("Kick.AIFC") && gs::isAudioFile ("loop.wave"),
+               "non-audio text is ignored; .aifc / .wave are accepted");
+        f.deleteFile();
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

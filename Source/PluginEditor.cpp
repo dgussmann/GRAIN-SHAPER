@@ -301,8 +301,7 @@ void WaveformView::filesDropped (const StringArray& files, int, int)
     for (auto& f : files)
         if (gs::isAudioFile (f))
         {
-            auto r = proc.loadSampleFile (File (f));
-            if (onMessage) onMessage (r.wasOk() ? String() : r.getErrorMessage());
+            if (onFileDropped) onFileDropped (File (f));
             break;
         }
     repaint();
@@ -317,6 +316,7 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
 
     addAndMakeVisible (waveform);
     waveform.onMessage = [this] (const String& m) { statusLabel.setText (m, dontSendNotification); };
+    waveform.onFileDropped = [this] (const File& f) { loadDroppedFile (f); };
 
     addAndMakeVisible (loadButton);
     loadButton.onClick = [this] { openLoadDialog(); };
@@ -364,6 +364,8 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
     statusLabel.setColour (Label::textColourId, Colour (0xffff6b6b));
     statusLabel.setJustificationType (Justification::centredRight);
     addAndMakeVisible (statusLabel);
+    sampleLabel.setInterceptsMouseClicks (false, false);   // drops on the name strip still reach the waveform
+    statusLabel.setInterceptsMouseClicks (false, false);
 
     // GRAIN
     knob (PID::position, "Position");
@@ -470,6 +472,44 @@ void GrainShaperEditor::changeListenerCallback (ChangeBroadcaster*)
     waveform.repaint();
 }
 
+bool GrainShaperEditor::isInterestedInFileDrag (const StringArray& files)
+{
+    for (auto& f : files) if (gs::isAudioFile (f)) return true;
+    return false;
+}
+
+void GrainShaperEditor::filesDropped (const StringArray& files, int, int)
+{
+    waveform.setDragHover (false);
+    for (auto& f : files)
+        if (gs::isAudioFile (f)) { loadDroppedFile (File (f)); return; }
+}
+
+bool GrainShaperEditor::isInterestedInTextDrag (const String& text)
+{
+    return gs::audioFileFromDragText (text) != File();
+}
+
+void GrainShaperEditor::textDropped (const String& text, int, int)
+{
+    waveform.setDragHover (false);
+    auto f = gs::audioFileFromDragText (text);
+    if (f != File()) loadDroppedFile (f);
+}
+
+void GrainShaperEditor::loadDroppedFile (const File& f)
+{
+    statusLabel.setColour (Label::textColourId, Pal::accent2);
+    statusLabel.setText ("Loading " + f.getFileName() + "...", dontSendNotification);
+    Component::SafePointer<GrainShaperEditor> safe (this);
+    proc.loadSampleFileAsync (f, [safe] (Result r)
+    {
+        if (safe == nullptr) return;
+        safe->statusLabel.setColour (Label::textColourId, Colour (0xffff6b6b));
+        safe->statusLabel.setText (r.wasOk() ? String() : r.getErrorMessage(), dontSendNotification);
+    });
+}
+
 void GrainShaperEditor::showPresetMenu()
 {
     PopupMenu menu, factory, user;
@@ -552,8 +592,7 @@ void GrainShaperEditor::openLoadDialog()
                           {
                               auto f = fc.getResult();
                               if (f == File()) return;
-                              auto r = proc.loadSampleFile (f);
-                              statusLabel.setText (r.wasOk() ? String() : r.getErrorMessage(), dontSendNotification);
+                              loadDroppedFile (f);
                           });
 }
 

@@ -27,7 +27,23 @@ namespace gs
 
     bool isAudioFile (const juce::String& path)
     {
-        return juce::File (path).hasFileExtension ("wav;aif;aiff;flac;ogg;mp3;m4a;caf");
+        return juce::File (path).hasFileExtension ("wav;wave;bwf;aif;aiff;aifc;flac;ogg;oga;mp3;m4a;aac;mp4;caf;w64;rf64");
+    }
+
+    juce::File audioFileFromDragText (const juce::String& text)
+    {
+        for (auto line : juce::StringArray::fromLines (text))
+        {
+            line = line.trim().unquoted();
+            juce::File f;
+            if (line.startsWithIgnoreCase ("file:"))
+                f = juce::URL (line).getLocalFile();
+            else if (juce::File::isAbsolutePath (line))
+                f = juce::File (line);
+            if (f.existsAsFile() && isAudioFile (f.getFullPathName()))
+                return f;
+        }
+        return {};
     }
 
     static juce::Result fromReader (juce::AudioFormatReader& reader, const juce::String& name, const juce::File& source, SamplePtr& out)

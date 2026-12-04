@@ -19,7 +19,8 @@ GrainShaperProcessor::GrainShaperProcessor()
    #if JUCE_LINUX
     // Used only by the Linux screenshot check: preload a sample.
     if (auto path = SystemStats::getEnvironmentVariable ("GRAIN_SHAPER_PRELOAD", {}); path.isNotEmpty())
-        loadSampleFile (File (path));
+        for (auto& f : StringArray::fromTokens (path, ";", {}))   // several = load one after another (tests replacing)
+            loadSampleFileAsync (File (f), nullptr);
    #endif
 }
 
@@ -299,6 +300,25 @@ void GrainShaperProcessor::setSampleInternal (gs::SamplePtr s)
         uiSample = s;
     }
     sendChangeMessage();
+}
+
+GrainShaperProcessor::~GrainShaperProcessor()
+{
+    loadGeneration.store (-1);
+    loader.removeAllJobs (true, 10000);
+}
+
+void GrainShaperProcessor::loadSampleFileAsync (const File& file, std::function<void (Result)> done)
+{
+    const int gen = ++loadGeneration;
+    loader.addJob ([this, file, gen, done]
+    {
+        gs::SamplePtr s;
+        auto r = gs::loadSample (file, s);
+        if (loadGeneration.load() != gen) return;          // a newer drop replaced this one
+        if (r.wasOk()) setSampleInternal (s);               // thread-safe hand-off (also converts the rate)
+        if (done) MessageManager::callAsync ([done, r] { done (r); });
+    });
 }
 
 Result GrainShaperProcessor::loadSampleFile (const File& file)

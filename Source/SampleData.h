@@ -30,4 +30,6 @@ namespace gs
     juce::Result decodeSample (const juce::MemoryBlock& data, const juce::String& name, const juce::File& source, SamplePtr& out);
 
     bool isAudioFile (const juce::String& path);
+    /** A dropped text drag (file:// URLs or paths, one per line) -> the first audio file in it. */
+    juce::File audioFileFromDragText (const juce::String& text);
 }

@@ -57,7 +57,7 @@ class GrainShaperProcessor : public juce::AudioProcessor,
 {
 public:
     GrainShaperProcessor();
-    ~GrainShaperProcessor() override = default;
+    ~GrainShaperProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -82,6 +82,9 @@ public:
 
     /** Load a sample (message thread). The audio thread picks it up at the next block. */
     juce::Result loadSampleFile (const juce::File& file);
+    /** Load on a background thread so a drag-and-drop returns at once. `done` runs on the message
+        thread with the result (unless a newer load replaced this one). */
+    void loadSampleFileAsync (const juce::File& file, std::function<void (juce::Result)> done);
     gs::SamplePtr getSample() const;
 
     const gs::GrainEngine& getEngine() const noexcept { return engine; }
@@ -122,6 +125,8 @@ private:
         original pitch is a straight copy of the source. */
     static gs::SamplePtr makeEngineSample (const gs::SamplePtr& s, double rate);
     std::atomic<double> preparedRate { 0.0 };
+    juce::ThreadPool loader { 1 };
+    std::atomic<int> loadGeneration { 0 };
     std::unique_ptr<juce::XmlElement> createStateXml();
     bool applyStateXml (const juce::XmlElement& xml);
     juce::String presetName { "Init" };

@@ -72,6 +72,8 @@ namespace gsui
         void filesDropped (const juce::StringArray&, int, int) override;
 
         std::function<void (const juce::String&)> onMessage;
+        std::function<void (const juce::File&)> onFileDropped;
+        void setDragHover (bool h) { if (dragHover != h) { dragHover = h; repaint(); } }
 
     private:
         void timerCallback() override;
@@ -198,9 +200,21 @@ namespace gsui
 }
 
 class GrainShaperEditor : public juce::AudioProcessorEditor,
+                          public juce::FileDragAndDropTarget,
+                          public juce::TextDragAndDropTarget,
                           private juce::ChangeListener
 {
 public:
+    // the whole window accepts dropped samples (files from Finder or Ableton's browser, or file links)
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { waveform.setDragHover (true); }
+    void fileDragExit (const juce::StringArray&) override { waveform.setDragHover (false); }
+    void filesDropped (const juce::StringArray&, int, int) override;
+    bool isInterestedInTextDrag (const juce::String&) override;
+    void textDragEnter (const juce::String&, int, int) override { waveform.setDragHover (true); }
+    void textDragExit (const juce::String&) override { waveform.setDragHover (false); }
+    void textDropped (const juce::String&, int, int) override;
+    void loadDroppedFile (const juce::File&);
     explicit GrainShaperEditor (GrainShaperProcessor&);
     ~GrainShaperEditor() override;
 
