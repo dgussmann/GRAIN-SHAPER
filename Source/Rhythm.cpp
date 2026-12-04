@@ -6,12 +6,12 @@ namespace gs::rhythm
 
     String laneName (int l)
     {
-        static const char* n[] = { "Volume", "Position", "Pitch", "Filter", "Pan", "Density" };
+        static const char* n[] = { "Volume", "Position", "Pitch", "Filter", "Pan", "Density", "Trigger" };
         return n[jlimit (0, NumLanes - 1, l)];
     }
     String laneId (int l)
     {
-        static const char* n[] = { "vol", "pos", "pitch", "filt", "pan", "dens" };
+        static const char* n[] = { "vol", "pos", "pitch", "filt", "pan", "dens", "trig" };
         return n[jlimit (0, NumLanes - 1, l)];
     }
     bool isBipolar (int l) { return l == Position || l == Pitch || l == Pan || l == Density; }
@@ -121,6 +121,81 @@ namespace gs::rhythm
         normalise (pts);
     }
 
+    Points inverted (const Points& in)
+    {
+        auto p = in;
+        for (auto& pt : p) { pt.y = 1.0f - pt.y; pt.curve = -pt.curve; }
+        return p;
+    }
+
+    Points reversed (const Points& in)
+    {
+        Points p;
+        for (int i = (int) in.size() - 1; i >= 0; --i)
+        {
+            Point pt = in[(size_t) i];
+            pt.x = 1.0f - pt.x;
+            // the segment that now starts here used to end here: mirror its bend
+            pt.curve = i > 0 ? -in[(size_t) i - 1].curve : 0.0f;
+            p.push_back (pt);
+        }
+        normalise (p);
+        return p;
+    }
+
+    Points shifted (const Points& in, float dx)
+    {
+        dx -= std::floor (dx);
+        if (dx < 1.0e-6f || dx > 1.0f - 1.0e-6f) return in;
+        const float cut = 1.0f - dx;
+        const float leftY = evaluate (in, std::max (0.0f, cut - 1.0e-6f));
+        const float rightY = evaluate (in, cut);
+        float cutCurve = 0.0f;
+        for (auto& pt : in) if (pt.x <= cut) cutCurve = pt.curve;
+        Points out;
+        out.push_back ({ 0.0f, rightY, cutCurve });
+        for (auto& pt : in) if (pt.x > cut && pt.x < 1.0f) out.push_back ({ pt.x - cut, pt.y, pt.curve });
+        out.push_back ({ dx, in.back().y, 0.0f });
+        for (auto& pt : in) if (pt.x <= cut) out.push_back ({ pt.x + dx, pt.y, pt.curve });
+        out.push_back ({ 1.0f, leftY, 0.0f });
+        normalise (out);
+        return out;
+    }
+
+    std::vector<float> euclid (int hits, int n, int rotate)
+    {
+        std::vector<float> v ((size_t) jmax (1, n), 0.0f);
+        hits = jlimit (0, n, hits);
+        for (int i = 0; i < hits; ++i)
+            v[(size_t) ((i * n / jmax (1, hits) + rotate) % n)] = 1.0f;
+        return v;
+    }
+
+    StringArray slopeNames() { return { "Off", "Rising", "Falling", "All" }; }
+
+    Points applySlope (const Points& in, int steps, int mode, float amount)
+    {
+        if (mode == SlopeOff || amount <= 0.0f || in.size() < 3) return in;
+        const float w = jlimit (0.0f, 1.0f, amount) / (float) jmax (1, steps);
+        Points p = in;
+        for (size_t i = 0; i + 1 < p.size(); ++i)
+        {
+            if (std::abs (p[i + 1].x - p[i].x) > 1.0e-6f) continue;        // not a jump
+            const bool rising = p[i + 1].y > p[i].y;
+            const bool use = mode == SlopeAll || (mode == SlopeRising && rising) || (mode == SlopeFalling && ! rising);
+            if (! use) continue;
+            const float limit = i + 2 < p.size() ? p[i + 2].x : 1.0f;
+            const float target = std::min (p[i + 1].x + w, limit);
+            // ramp from the old level to the new one: the jump's second point moves right,
+            // and the level it reached holds from there.
+            const float newY = p[i + 1].y;
+            p[i + 1].x = target;
+            juce::ignoreUnused (newY);
+        }
+        normalise (p);
+        return p;
+    }
+
     //==============================================================================
     namespace
     {
@@ -131,13 +206,14 @@ namespace gs::rhythm
             { "1/4 D", 1.5 }, { "1/4", 1 }, { "1/4 T", 2.0 / 3.0 },
             { "1/8 D", 0.75 }, { "1/8", 0.5 }, { "1/8 T", 1.0 / 3.0 },
             { "1/16 D", 0.375 }, { "1/16", 0.25 }, { "1/16 T", 1.0 / 6.0 },
-            { "1/32", 0.125 }, { "1/32 T", 1.0 / 12.0 } };
+            { "1/32", 0.125 }, { "1/32 T", 1.0 / 12.0 }, { "Free (Hz)", 4.0 } };
         const Rate grids[] = {
             { "1/2", 2 }, { "1/4", 1 }, { "1/4 T", 2.0 / 3.0 }, { "1/8", 0.5 }, { "1/8 T", 1.0 / 3.0 },
             { "1/16", 0.25 }, { "1/16 T", 1.0 / 6.0 }, { "1/32", 0.125 }, { "1/32 T", 1.0 / 12.0 }, { "1/64", 1.0 / 16.0 } };
     }
 
     StringArray rateNames() { StringArray a; for (auto& r : rates) a.add (r.name); return a; }
+    bool isFreeRate (int i) { return i == (int) std::size (rates) - 1; }
     double rateBeats (int i) { return rates[jlimit (0, (int) std::size (rates) - 1, i)].beats; }
     int rateIndex (const String& n) { return jmax (0, rateNames().indexOf (n)); }
     StringArray gridNames() { StringArray a; for (auto& r : grids) a.add (r.name); return a; }
@@ -168,6 +244,7 @@ namespace gs::rhythm
             case Pitch:   return { 0.0f, 24.0f, 1.0f };
             case Filter:  return { 0.0f, 8.0f };
             case Density: return { 0.0f, 4.0f };
+            case Trigger: return { 1.0f, 8.0f, 1.0f };
             default:      return { 0.0f, 1.0f };
         }
     }
@@ -179,6 +256,7 @@ namespace gs::rhythm
             case Pitch:   return 12.0f;
             case Filter:  return 5.0f;
             case Density: return 2.0f;
+            case Trigger: return 1.0f;
             default:      return 1.0f;
         }
     }
@@ -190,6 +268,7 @@ namespace gs::rhythm
             case Pitch:   return String::fromUTF8 ("\xc2\xb1") + String (roundToInt (d)) + " st";
             case Filter:  return String (d, 1) + " oct";
             case Density: return String::fromUTF8 ("\xc2\xb1") + String (d, 1) + " oct";
+            case Trigger: return roundToInt (d) <= 1 ? String ("1 grain / hit") : String (roundToInt (d)) + " grains / hit";
             case Position:return String::fromUTF8 ("\xc2\xb1") + String (roundToInt (d * 50.0f)) + " %";
             default:      return String (roundToInt (d * 100.0f)) + " %";
         }
@@ -219,6 +298,9 @@ namespace gs::rhythm
             lane.setProperty ("grid", gridNames()[s.grid], nullptr);
             lane.setProperty ("depth", s.depth, nullptr);
             lane.setProperty ("smooth", s.smooth, nullptr);
+            lane.setProperty ("hz", s.hz, nullptr);
+            lane.setProperty ("slope", slopeNames()[s.slope], nullptr);
+            lane.setProperty ("slopeAmount", s.slopeAmount, nullptr);
             lane.setProperty ("points", toString (s.points), nullptr);
             t.appendChild (lane, nullptr);
         }
@@ -240,6 +322,9 @@ namespace gs::rhythm
             s.grid = gridIndex (lane.getProperty ("grid", "1/16").toString());
             s.depth = (float) lane.getProperty ("depth", defaultDepth (l));
             s.smooth = (float) lane.getProperty ("smooth", 0.0f);
+            s.hz = (float) lane.getProperty ("hz", 1.0f);
+            s.slope = jmax (0, slopeNames().indexOf (lane.getProperty ("slope", "Off").toString()));
+            s.slopeAmount = (float) lane.getProperty ("slopeAmount", 0.5f);
             if (lane.hasProperty ("points")) s.points = fromString (lane.getProperty ("points").toString());
         }
         return p;
@@ -366,6 +451,55 @@ namespace gs::rhythm
                 add ("HALion-style", "Trance Gate: Syncopated", [] { return gate (pattern16 ("x..x..x..x..x.x."), 0.85f); });
                 add ("HALion-style", "Trance Gate: Accents", [] { return gate (pattern16 ("XoxoXoxoXoxoXoxX", 0.75f), 0.9f); });
                 add ("HALion-style", "Trance Gate: Sparse", [] { return gate (pattern16 ("x...x.x....x..x."), 0.9f); });
+                add ("HALion-style", "Trance Gate: Gallop", [] { return gate (pattern16 ("x.xxx.xxx.xxx.xx"), 0.75f); });
+                add ("HALion-style", "Trance Gate: Offbeat Accent", [] { return gate (pattern16 ("oXoXoXoXoXoXoXoX", 0.45f), 0.85f); });
+                add ("HALion-style", "Trance Gate: Dotted", [] { return gate (pattern16 ("x..x..x..x..x..x"), 0.85f); });
+                add ("HALion-style", "Trance Gate: Half-Time", [] { return gate (pattern16 ("x.......x...x..."), 0.9f); });
+                add ("HALion-style", "Trance Gate: Stutter End", [] {
+                    std::vector<float> v; for (int i = 0; i < 32; ++i) v.push_back (i < 24 ? (i % 4 < 2 ? 1.0f : 0.0f) : (i % 2 == 0 ? 1.0f : 0.0f));
+                    return gate (v, 1.0f); });
+                add ("HALion-style", "Step Mod: Octaves", [] { return steps ({ .5f, 1, .5f, 0, .5f, 1, 1, .5f }); });
+                add ("HALion-style", "Step Mod: Minor Arp", [] { return semitoneSteps ({ 0, 3, 7, 12, 7, 3, 0, -5 }, 12.0f); });
+                add ("HALion-style", "Step Mod: Fifths", [] { return semitoneSteps ({ 0, 7, 12, 7, 0, -5, 0, 7 }, 12.0f); });
+                add ("HALion-style", "Step Mod: Up/Down 16", [] {
+                    std::vector<float> v; for (int i = 0; i < 16; ++i) v.push_back (i < 8 ? i / 7.0f : (15 - i) / 7.0f);
+                    return steps (v); });
+                add ("HALion-style", "Step Mod: Alternate", [] { return steps ({ 1, 0, .85f, .15f, .7f, .3f, .55f, .45f }); });
+                add ("HALion-style", "Step Mod: 3-Step Cycle", [] {
+                    std::vector<float> v; const float c[] = { .2f, .6f, 1 }; for (int i = 0; i < 16; ++i) v.push_back (c[i % 3]);
+                    return steps (v); });
+                add ("HALion-style", "LFO: Log", [] { return Points { { 0, 0, -0.6f }, { 1, 1, 0 } }; });
+                add ("HALion-style", "LFO: Pulse", [] { return gate ({ 1 }, 0.5f); });
+                add ("HALion-style", "LFO: S&H 1", [] { return randomSteps (16, 0.0f); });
+                add ("HALion-style", "LFO: S&H 2", [] { return randomSteps (16, 1.0f); });
+
+                add ("ShaperBox-style", "Sidechain Soft", [] { return Points { { 0, .3f, -0.4f }, { 0.7f, 1, 0 }, { 1, 1, 0 } }; });
+                add ("ShaperBox-style", "Sidechain Hard", [] { return Points { { 0, 0, -0.85f }, { 0.35f, 1, 0 }, { 1, 1, 0 } }; });
+                add ("ShaperBox-style", "Double Pump", [] { return Points { { 0, 0, -0.7f }, { .3f, 1, 0 }, { .5f, 1, 0 }, { .5f, 0, -0.7f }, { .8f, 1, 0 }, { 1, 1, 0 } }; });
+                add ("ShaperBox-style", "Reverse Swell", [] { return Points { { 0, 0, 0.8f }, { 0.95f, 1, 0 }, { 0.95f, 0, 0 }, { 1, 0, 0 } }; });
+                add ("ShaperBox-style", "Pluck", [] { return Points { { 0, 1, -0.9f }, { 1, 0, 0 } }; });
+                add ("ShaperBox-style", "Tremolo Sine", [pi] { return sampled ([pi] (float x) { return 0.5f - 0.5f * std::cos (8.0f * pi * x); }, 64); });
+                add ("ShaperBox-style", "Tremolo Square", [] { return steps ({ 1, 0, 1, 0, 1, 0, 1, 0 }); });
+                add ("ShaperBox-style", "Pulse 12.5%", [] { return gate ({ 1 }, 0.125f); });
+                add ("ShaperBox-style", "Half-Time Gate", [] { return gate (pattern16 ("x.....x.....x..."), 0.9f); });
+                add ("ShaperBox-style", "Build-Up", [] { return gate (pattern16 ("x.......x.......x...x...x.x.xxxx"), 0.55f); });
+                add ("ShaperBox-style", "Bounce Decay", [pi] { return sampled ([pi] (float x) {
+                    const float starts[] = { 0, .3f, .52f, .68f, .8f, .9f, 1 }; const float h[] = { 1, .7f, .5f, .35f, .25f, .18f };
+                    for (int i = 0; i < 6; ++i) if (x < starts[i + 1]) return h[i] * std::sin (pi * (x - starts[i]) / (starts[i + 1] - starts[i]));
+                    return 0.0f; }, 128); });
+                add ("ShaperBox-style", "Euclid 3/8", [] { return gate (euclid (3, 8), 0.7f); });
+                add ("ShaperBox-style", "Euclid 5/16", [] { return gate (euclid (5, 16), 0.7f); });
+                add ("ShaperBox-style", "Euclid 7/16", [] { return gate (euclid (7, 16), 0.7f); });
+                add ("ShaperBox-style", "Euclid 5/12", [] { return gate (euclid (5, 12), 0.7f); });
+
+                add ("Pitch & Motion", "Tape Stop", [] { return Points { { 0, .5f, 0 }, { .5f, .5f, 0.6f }, { 1, 0, 0 } }; });
+                add ("Pitch & Motion", "Dive", [] { return Points { { 0, .5f, 0.5f }, { 1, 0, 0 } }; });
+                add ("Pitch & Motion", "Rise", [] { return Points { { 0, .5f, 0.5f }, { 1, 1, 0 } }; });
+                add ("Pitch & Motion", "Octave Jump", [] { return steps ({ .5f, 1 }); });
+                add ("Pitch & Motion", "Vinyl Wobble", [pi] { return sampled ([pi] (float x) { return 0.5f + 0.1f * std::sin (4.0f * pi * x); }); });
+                add ("Pitch & Motion", "Scratch", [] { return Points { { 0, .5f, 0 }, { .125f, .8f, 0 }, { .25f, .5f, 0 }, { .375f, .8f, 0 }, { .5f, .5f, 0 },
+                                                                       { .625f, .2f, 0 }, { .75f, .5f, 0 }, { .875f, .2f, 0 }, { 1, .5f, 0 } }; });
+                add ("Pitch & Motion", "Freeze & Jump", [] { return steps ({ .5f, .5f, .5f, .5f, .8f, .8f, .2f, .5f }); });
                 return s;
             }();
             return t;
@@ -501,6 +635,43 @@ namespace gs::rhythm
             add ("HALion-style", "Slope Sequence", {
                 { Position, lane (steps ({ .2f, .6f, .4f, .9f, .1f, .7f, .5f, .3f }, 0.5f), "1 bar", "1/8", 0.5f) },
                 { Pitch,    lane (semitoneSteps ({ 0, 3, 5, 7 }, 12.0f), "1/2", "1/8", 12.0f, 40.0f) } });
+            auto sloped = [] (LaneSettings s, int mode, float amount) { s.slope = mode; s.slopeAmount = amount; return s; };
+
+            // ---- grain trigger lane: grains only fire on the drawn hits
+            add ("Trigger", "16th Grains", { { Trigger, lane (flat (1.0f), "1 bar", "1/16", 1.0f) } });
+            add ("Trigger", "Euclid 5/16 Grains", {
+                { Trigger, lane (steps (euclid (5, 16)), "1 bar", "1/16", 1.0f) },
+                { Pitch,   lane (semitoneSteps ({ 0, 0, 7, 0, 12, 0, 0, 5, 0, 0, 7, 0, 0, 12, 0, 3 }, 12.0f), "1 bar", "1/16", 12.0f) } });
+            add ("Trigger", "Ratchet Rolls", {
+                { Trigger, lane (steps (pattern16 ("x...x...x.x.xxxx")), "1 bar", "1/16", 2.0f) },
+                { Volume,  lane (Points { { 0, .6f, 0.5f }, { 1, 1, 0 } }, "1 bar", "1/16", 0.6f) } });
+            add ("Trigger", "Triplet Grains", {
+                { Trigger,  lane (flat (1.0f), "1 bar", "1/8 T", 1.0f) },
+                { Position, lane (steps ({ .5f, .6f, .7f, .5f, .3f, .4f, .5f, .8f, .5f, .2f, .5f, .9f }), "1 bar", "1/8 T", 0.6f) } });
+            add ("Trigger", "Sparse Plucks", {
+                { Trigger, lane (steps (pattern16 ("x.....x...x.....")), "1 bar", "1/16", 1.0f) },
+                { Filter,  lane (Points { { 0, 1, -0.8f }, { 1, .2f, 0 } }, "1/4 D", "1/16", 5.0f) } });
+            add ("Trigger", "Dotted Grain Echo", {
+                { Trigger, lane (steps (pattern16 ("x..x..x..x..x..x")), "1 bar", "1/16", 1.0f) },
+                { Pan,     lane (steps ({ .2f, .8f, .3f, .7f, .4f, .6f }), "1 bar", "1/16", 1.0f) } });
+
+            // ---- more HALion-style slope presets
+            add ("HALion-style", "Sloped Trance Gate", {
+                { Volume, sloped (lane (gate (pattern16 ("x.xx.xx.x.xx.xxx"), 0.8f), "1 bar"), SlopeAll, 0.35f) } });
+            add ("HALion-style", "Rising Filter Slopes", {
+                { Filter, sloped (lane (steps ({ .2f, .5f, .3f, .9f, .1f, .6f, .4f, 1 }), "1 bar", "1/8", 5.0f), SlopeRising, 0.9f) } });
+            add ("HALion-style", "Falling Pitch Slopes", {
+                { Pitch, sloped (lane (semitoneSteps ({ 12, 7, 5, 0, 12, 10, 7, 3 }, 12.0f), "1 bar", "1/8", 12.0f), SlopeFalling, 0.6f) } });
+            add ("HALion-style", "Free LFO Drift", {
+                { Position, [&] { auto s = lane (sine(), "Free (Hz)", "1/16", 0.4f, 0.0f); s.hz = 0.15f; return s; }() },
+                { Filter,   [&] { auto s = lane (sine(), "Free (Hz)", "1/16", 3.0f, 0.0f); s.hz = 0.37f; return s; }() } });
+
+            // ---- more ShaperBox-style
+            add ("Gate", "Euclid 5/16 Chop", { { Volume, lane (gate (euclid (5, 16), 0.7f), "1 bar") } });
+            add ("Gate", "Build-Up 1 Bar", { { Volume, lane (gate (pattern16 ("x.......x.......x...x...x.x.xxxx"), 0.55f), "2 bars", "1/16") } });
+            add ("Playhead", "Tape Stop", {
+                { Pitch,    lane (Points { { 0, .5f, 0 }, { .5f, .5f, 0.6f }, { 1, 0, 0 } }, "1 bar", "1/16", 24.0f) },
+                { Position, lane (Points { { 0, .5f, 0 }, { .5f, .5f, -0.5f }, { 1, .4f, 0 } }, "1 bar", "1/16", 0.4f) } });
             return v;
         }();
         return presets;
@@ -518,7 +689,32 @@ namespace gs::rhythm
     }
 
     void Modulator::prepare (double sr) { sampleRate = sr > 0 ? sr : 44100.0; reset(); }
-    void Modulator::reset() { primed.fill (false); }
+    void Modulator::reset() { primed.fill (false); lastTriggerSlot = -1; }
+
+    void Modulator::collectTriggers (double beat, double beatsPerSample, int samples, const LaneRuntime& rt,
+                                     float swing, std::vector<int>& out)
+    {
+        if (! rt.on) { lastTriggerSlot = -1; return; }
+        const int nSteps = jmax (1, rt.gridSteps);
+        const int repeats = jlimit (1, 8, roundToInt (rt.depth));
+        const double cycle = std::max (1.0e-6, rt.cycleBeats);
+        for (int i = 0; i < samples; ++i)
+        {
+            const double b = beat + i * beatsPerSample;
+            const double cycleIndex = std::floor (b / cycle);
+            const float ph = (float) (b / cycle - cycleIndex);
+            const float warped = applySwing (ph, nSteps, swing);
+            const long long sub = (long long) std::floor (warped * (float) (nSteps * repeats));
+            const long long slot = (long long) cycleIndex * nSteps * repeats + sub;
+            if (slot != lastTriggerSlot)
+            {
+                lastTriggerSlot = slot;
+                const int cell = (int) (sub / repeats);
+                if (lookup (Trigger, ((float) cell + 0.5f) / (float) nSteps) > 0.5f)
+                    out.push_back (i);
+            }
+        }
+    }
 
     void Modulator::setTable (int l, const Points& pts)
     {
@@ -582,6 +778,7 @@ namespace gs::rhythm
                 case Filter:   m.cutoff  += -(1.0f - v) * rt.depth; break;
                 case Pan:      m.pan     += (v - 0.5f) * 2.0f * rt.depth; break;
                 case Density:  m.density *= std::pow (2.0f, (v - 0.5f) * 2.0f * rt.depth); break;
+                case Trigger:  m.triggerMode = true; break;
                 default: break;
             }
         }

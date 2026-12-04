@@ -92,6 +92,23 @@ namespace gsui
         float playhead = -1.0f;
     };
 
+    /** A lane tab: click to edit the lane, click the dot or double-click to switch the lane on/off. */
+    class LaneTab : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        LaneTab (GrainShaperProcessor&, int lane);
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+        bool selected = false;
+        std::function<void (int)> onSelect;
+    private:
+        juce::Rectangle<float> led() const;
+        void toggleLane();
+        GrainShaperProcessor& proc;
+        int lane;
+    };
+
     /** The drawing area of one rhythm lane. */
     class CurveEditor : public juce::Component
     {
@@ -120,6 +137,8 @@ namespace gsui
         int segmentAt (float nx) const;
         void commit();
         void paintCell (float nx, float ny);
+        void toggleCell (float nx, bool firstClick);
+        float paintLevel = 1.0f;
 
         GrainShaperProcessor& proc;
         int lane = 0;
@@ -149,7 +168,15 @@ namespace gsui
         GrainShaperProcessor& proc;
         int lane = 0;
 
-        juce::OwnedArray<juce::TextButton> tabs;
+        void showEditMenu();
+        void updateLaneControls();
+        juce::OwnedArray<LaneTab> tabs;
+        juce::ComboBox slopeBox;
+        juce::Slider hzSlider, slopeAmtSlider;
+        juce::Label hzLabel, slopeLabel;
+        juce::TextButton editButton { "Edit" };
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> slopeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> hzAtt, slopeAmtAtt;
         juce::ToggleButton onToggle { "On" };
         juce::ComboBox rateBox, gridBox, modeBox;
         juce::Slider depthSlider, smoothSlider, swingSlider;
@@ -191,6 +218,7 @@ private:
     juce::TextButton loadButton { "Load Sample" };
     juce::Label sampleLabel, statusLabel;
     juce::ToggleButton keyTrack { "Key Track" };
+    juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> keyTrackAttachment;
     gsui::RhythmView rhythm;
     juce::MidiKeyboardComponent keyboard;

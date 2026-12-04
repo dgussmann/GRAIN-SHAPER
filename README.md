@@ -13,7 +13,10 @@ Ableton project, so it reopens even if the original file moves.
 - **Space**: Pan Spread, Width. **Envelope**: ADSR. **Filter**: LP / HP / BP, Cutoff, Resonance. **Output**: Volume.
 
 ## Rhythm section (checkpoint 2)
-- Lanes: **Volume, Position (moves the playhead), Pitch, Filter, Pan, Density**. Each has On, Rate, Grid, Depth and Smooth.
+- Lanes: **Volume, Position (moves the playhead), Pitch, Filter, Pan, Density, Trigger**. Each has On, Rate (or Free Hz), Grid, Depth, Smooth and a HALion-style Slope.
+- Click a lane tab's dot, or double-click the tab, to switch the lane on/off.
+- **Trigger** lane: grains only start on the drawn hits; Repeats ratchets each hit.
+- **Edit** menu: copy, paste, invert, reverse, shift, randomize.
 - Rates: 8 bars to 1/32, including dotted (D) and triplet (T). Swing. Mode: **Sync** (follows Ableton) or **Retrigger** (restarts on each new note).
 - **Point** tool: click to add, drag to move, double-click to delete, Alt-drag/right-drag a segment to bend it, Shift = no snap.
 - **Draw** tool: paint step blocks on the grid.
@@ -24,7 +27,9 @@ Ableton project, so it reopens even if the original file moves.
 ## Roadmap
 1. ✅ Sample + granular engine + basic UI
 2. ✅ Rhythm editor: 6 lanes, tempo sync, shapes, presets
-3. Grain trigger lane, free-Hz LFO mode
+3. ✅ Grain trigger lane, free-Hz rates, slope, edit tools, 67 shapes, 45 presets
+
+Full user guide: see the Grain Shaper User Guide doc.
 4. Patterns, presets, visuals, CPU polish
 
 ## Build

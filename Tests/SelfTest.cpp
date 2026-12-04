@@ -13,6 +13,13 @@ static void check (bool ok, const String& what)
     if (! ok) ++failures;
 }
 
+static std::vector<float> pattern (const char* p)
+{
+    std::vector<float> v;
+    for (const char* c = p; *c; ++c) v.push_back (*c == 'x' ? 1.0f : 0.0f);
+    return v;
+}
+
 static gs::SamplePtr makeSine (double freq, double sr, double seconds)
 {
     auto s = std::make_shared<gs::SampleData>();
@@ -322,6 +329,76 @@ int main (int argc, char** argv)
         }
         check (std::abs (before - 0.2f) < 0.01f && std::abs (after - 0.45f) < 0.01f,
                "position lane jumps the playhead on the 1/16 beat (" + String (before, 3) + " -> " + String (after, 3) + ")");
+    }
+
+    // 15. grain trigger lane: hits fire grains exactly on the drawn 16ths
+    {
+        R::Modulator m;
+        m.prepare (48000.0);
+        m.setTable (R::Trigger, R::steps (pattern ("x...x...x.x.xxxx")));
+        R::LaneRuntime t; t.on = true; t.cycleBeats = 4.0; t.gridSteps = 16; t.depth = 1.0f;
+        const double bps = 120.0 / 60.0 / 48000.0;   // beats per sample
+        std::vector<int> all;
+        std::vector<int> tmp;
+        for (int pos = 0; pos < 96000; pos += 32)
+        {
+            tmp.clear();
+            m.collectTriggers (pos * bps, bps, 32, t, 0.0f, tmp);
+            for (int o : tmp) all.push_back (pos + o);
+        }
+        // a 16th at 120 BPM = 6000 samples; hits at steps 0,4,8,10,12,13,14,15
+        const std::vector<int> expect { 0, 24000, 48000, 60000, 72000, 78000, 84000, 90000 };
+        bool ok = all.size() == expect.size();
+        for (size_t i = 0; ok && i < all.size(); ++i) ok = std::abs (all[i] - expect[i]) <= 1;
+        check (ok, "trigger lane fires on the drawn 16th steps (" + String ((int) all.size()) + " hits)");
+
+        t.depth = 3.0f; all.clear(); m.reset();
+        for (int pos = 0; pos < 96000; pos += 32)
+        {
+            tmp.clear();
+            m.collectTriggers (pos * bps, bps, 32, t, 0.0f, tmp);
+            for (int o : tmp) all.push_back (pos + o);
+        }
+        check (all.size() == 24, "Repeats = 3 ratchets each hit into 3 grains (" + String ((int) all.size()) + ")");
+
+        // engine in trigger mode starts grains only on hits
+        gs::GrainEngine e;
+        e.prepare (48000.0, 512);
+        e.setSample (sine);
+        e.noteOn (60, 1.0f);
+        gs::Modulation mod; mod.triggerMode = true;
+        AudioBuffer<float> o (2, 32);
+        t.depth = 1.0f; m.reset();
+        for (int pos = 0; pos < 96000; pos += 32)
+        {
+            tmp.clear();
+            m.collectTriggers (pos * bps, bps, 32, t, 0.0f, tmp);
+            o.clear();
+            e.render (o, 0, 32, p, mod, &tmp);
+        }
+        check (e.grainsStartedTotal() == 8, "trigger mode: one grain per hit (" + String (e.grainsStartedTotal()) + ")");
+    }
+
+    // 16. HALion-style slope, free Hz, edit actions
+    {
+        auto st = R::steps ({ 0.0f, 1.0f, 0.0f, 1.0f });
+        auto rising = R::applySlope (st, 4, R::SlopeRising, 1.0f);
+        auto falling = R::applySlope (st, 4, R::SlopeFalling, 1.0f);
+        check (std::abs (R::evaluate (rising, 0.375f) - 0.5f) < 0.02f && R::evaluate (rising, 0.55f) < 0.01f,
+               "slope on rising edges ramps up, keeps falling edges hard");
+        check (R::evaluate (falling, 0.375f) > 0.99f && std::abs (R::evaluate (falling, 0.625f) - 0.5f) < 0.02f,
+               "slope on falling edges ramps down, keeps rising edges hard");
+        check (R::isFreeRate (R::rateIndex ("Free (Hz)")) && ! R::isFreeRate (R::rateIndex ("1/4")), "Free (Hz) rate is available");
+
+        auto saw = R::Points { { 0, 0, 0 }, { 1, 1, 0 } };
+        check (std::abs (R::evaluate (R::inverted (saw), 0.25f) - 0.75f) < 1e-3f
+            && std::abs (R::evaluate (R::reversed (saw), 0.25f) - 0.75f) < 1e-3f, "invert and reverse");
+        auto sq = R::steps ({ 1, 0, 0, 0 });
+        auto sh = R::shifted (sq, 0.25f);
+        check (R::evaluate (sh, 0.1f) < 0.01f && R::evaluate (sh, 0.3f) > 0.99f && R::evaluate (sh, 0.6f) < 0.01f, "shift moves the pattern one step right");
+        auto e516 = R::euclid (5, 16);
+        int hits = 0; for (float v : e516) hits += v > 0.5f;
+        check (hits == 5 && e516[0] > 0.5f, "euclidean 5/16 has 5 evenly spread hits");
     }
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");

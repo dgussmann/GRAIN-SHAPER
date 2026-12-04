@@ -87,6 +87,8 @@ Knob::Knob (AudioProcessorValueTreeState& s, const String& id, const String& cap
     slider.setColour (Slider::textBoxBackgroundColourId, Pal::bg.withAlpha (0.0f));
     addAndMakeVisible (slider);
     attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
+    if (auto* p = s.getParameter (id))
+        slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
 }
 
 void Knob::resized() { slider.setBounds (getLocalBounds().withTrimmedTop (16)); }

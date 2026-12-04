@@ -38,10 +38,14 @@ namespace PID
     inline juce::String laneRate (int l)   { return gs::rhythm::laneId (l) + "Rate"; }
     inline juce::String laneDepth (int l)  { return gs::rhythm::laneId (l) + "Depth"; }
     inline juce::String laneSmooth (int l) { return gs::rhythm::laneId (l) + "Smooth"; }
+    inline juce::String laneHz (int l)     { return gs::rhythm::laneId (l) + "Hz"; }
+    inline juce::String laneSlope (int l)  { return gs::rhythm::laneId (l) + "Slope"; }
+    inline juce::String laneSlopeAmt (int l) { return gs::rhythm::laneId (l) + "SlopeAmt"; }
 }
 
 class GrainShaperProcessor : public juce::AudioProcessor,
-                             public juce::ChangeBroadcaster
+                             public juce::ChangeBroadcaster,
+                             private juce::Timer
 {
 public:
     GrainShaperProcessor();
@@ -77,6 +81,9 @@ public:
 
     // ---- rhythm lanes (message thread)
     gs::rhythm::Points getLanePoints (int lane) const;
+    /** The curve as it is played: the drawn points with the lane's Slope applied. */
+    gs::rhythm::Points getEffectivePoints (int lane) const;
+    int laneSteps (int lane) const;
     void setLanePoints (int lane, const gs::rhythm::Points& pts, bool switchOn = true);
     int getLaneGrid (int lane) const;
     void setLaneGrid (int lane, int gridIndex);
@@ -94,6 +101,8 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void setSampleInternal (gs::SamplePtr s);
+    void timerCallback() override;
+    void rebake (int lane);
 
     gs::GrainEngine engine;
     gs::rhythm::Modulator modulator;
@@ -102,6 +111,8 @@ private:
     std::array<gs::rhythm::Points, gs::rhythm::NumLanes> lanePoints;
     std::array<std::atomic<int>, gs::rhythm::NumLanes> laneGrid;
 
+    std::array<juce::int64, gs::rhythm::NumLanes> bakedKey {};
+    std::vector<int> triggerOffsets;
     double internalBeat = 0.0;
     int heldNotes = 0;
     std::atomic<bool> hostPlaying { false };

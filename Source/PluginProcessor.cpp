@@ -12,7 +12,10 @@ GrainShaperProcessor::GrainShaperProcessor()
         lanePoints[(size_t) l] = gs::rhythm::flat (gs::rhythm::neutralY (l));
         laneGrid[(size_t) l].store (gs::rhythm::gridIndex ("1/16"));
         modulator.setTable (l, lanePoints[(size_t) l]);
+        bakedKey[(size_t) l] = -1;
     }
+    triggerOffsets.reserve (256);
+    startTimerHz (15);
    #if JUCE_LINUX
     // Used only by the Linux screenshot check: preload a sample.
     if (auto path = SystemStats::getEnvironmentVariable ("GRAIN_SHAPER_PRELOAD", {}); path.isNotEmpty())
@@ -79,6 +82,10 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
                                                     fmt ([l] (float v) { return gs::rhythm::depthText (l, v); })));
         add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneSmooth (l), 1 }, name + " Smooth", skewed (0.0f, 250.0f, 30.0f), 0.0f,
                                                     fmt ([] (float v) { return String (roundToInt (v)) + " ms"; })));
+        add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneHz (l), 1 }, name + " Free Rate", skewed (0.02f, 20.0f, 1.0f), 1.0f,
+                                                    fmt ([] (float v) { return String (v, v < 1 ? 2 : 1) + " Hz"; })));
+        add (std::make_unique<AudioParameterChoice> (ParameterID { PID::laneSlope (l), 1 }, name + " Slope", gs::rhythm::slopeNames(), 0));
+        add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneSlopeAmt (l), 1 }, name + " Slope Amount", NormalisableRange<float> (0, 1), 0.5f, pct));
     }
     return layout;
 }
@@ -171,7 +178,9 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         auto& rt = lanes[(size_t) l];
         rt.on = apvts.getRawParameterValue (PID::laneOn (l))->load() > 0.5f;
         const int rate = (int) apvts.getRawParameterValue (PID::laneRate (l))->load();
-        rt.cycleBeats = gs::rhythm::rateBeats (rate);
+        rt.cycleBeats = gs::rhythm::isFreeRate (rate)
+                          ? (tempo / 60.0) / jmax (0.001, (double) apvts.getRawParameterValue (PID::laneHz (l))->load())
+                          : gs::rhythm::rateBeats (rate);
         rt.gridSteps = gs::rhythm::gridSteps (rate, laneGrid[(size_t) l].load());
         rt.depth = apvts.getRawParameterValue (PID::laneDepth (l))->load();
         rt.smoothMs = apvts.getRawParameterValue (PID::laneSmooth (l))->load();
@@ -195,7 +204,9 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         {
             const int n = jmin (kSlice, to - p);
             const auto mod = modulator.compute (beatAt (p), lanes, swing, snap, n);
-            engine.render (buffer, p, n, params, mod);
+            triggerOffsets.clear();
+            modulator.collectTriggers (beatAt (p), beatsPerSample, n, lanes[gs::rhythm::Trigger], swing, triggerOffsets);
+            engine.render (buffer, p, n, params, mod, &triggerOffsets);
         }
     };
 
@@ -214,6 +225,7 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
                 modulator.reset();
             }
             ++heldNotes;
+            modulator.restartTriggers(); // a new note fires on its current trigger step right away
             engine.noteOn (m.getNoteNumber(), m.getFloatVelocity());
         }
         else if (m.isNoteOff())
@@ -332,13 +344,50 @@ void GrainShaperProcessor::setLanePoints (int lane, const gs::rhythm::Points& pt
         const ScopedLock sl (laneLock);
         lanePoints[(size_t) lane] = copy;
     }
-    modulator.setTable (lane, copy);
+    rebake (lane);
     if (switchOn && apvts.getRawParameterValue (PID::laneOn (lane))->load() < 0.5f)
         setParam (PID::laneOn (lane), 1.0f);
 }
 
+int GrainShaperProcessor::laneSteps (int lane) const
+{
+    const int rate = (int) apvts.getRawParameterValue (PID::laneRate (lane))->load();
+    return gs::rhythm::gridSteps (rate, getLaneGrid (lane));
+}
+
+gs::rhythm::Points GrainShaperProcessor::getEffectivePoints (int lane) const
+{
+    const int mode = (int) apvts.getRawParameterValue (PID::laneSlope (lane))->load();
+    const float amt = apvts.getRawParameterValue (PID::laneSlopeAmt (lane))->load();
+    return gs::rhythm::applySlope (getLanePoints (lane), laneSteps (lane), mode, amt);
+}
+
+void GrainShaperProcessor::rebake (int lane)
+{
+    modulator.setTable (lane, lane == gs::rhythm::Trigger ? getLanePoints (lane) : getEffectivePoints (lane));
+}
+
+void GrainShaperProcessor::timerCallback()
+{
+    // Slope depends on parameters that can be automated: re-bake a lane's table when they change.
+    for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+    {
+        const int mode = (int) apvts.getRawParameterValue (PID::laneSlope (l))->load();
+        const int amt = roundToInt (apvts.getRawParameterValue (PID::laneSlopeAmt (l))->load() * 1000.0f);
+        const juce::int64 key = ((juce::int64) laneSteps (l) << 20) | ((juce::int64) mode << 12) | (juce::int64) amt;
+        if (key != bakedKey[(size_t) l])
+        {
+            bakedKey[(size_t) l] = key;
+            rebake (l);
+        }
+    }
+}
+
 int GrainShaperProcessor::getLaneGrid (int lane) const { return laneGrid[(size_t) jlimit (0, gs::rhythm::NumLanes - 1, lane)].load(); }
-void GrainShaperProcessor::setLaneGrid (int lane, int g) { if (isPositiveAndBelow (lane, (int) gs::rhythm::NumLanes)) laneGrid[(size_t) lane].store (g); }
+void GrainShaperProcessor::setLaneGrid (int lane, int g)
+{
+    if (isPositiveAndBelow (lane, (int) gs::rhythm::NumLanes)) { laneGrid[(size_t) lane].store (g); rebake (lane); }
+}
 
 void GrainShaperProcessor::setParam (const String& id, float value)
 {
@@ -362,6 +411,9 @@ gs::rhythm::Pattern GrainShaperProcessor::currentPattern() const
         s.grid = getLaneGrid (l);
         s.depth = apvts.getRawParameterValue (PID::laneDepth (l))->load();
         s.smooth = apvts.getRawParameterValue (PID::laneSmooth (l))->load();
+        s.hz = apvts.getRawParameterValue (PID::laneHz (l))->load();
+        s.slope = (int) apvts.getRawParameterValue (PID::laneSlope (l))->load();
+        s.slopeAmount = apvts.getRawParameterValue (PID::laneSlopeAmt (l))->load();
         s.points = getLanePoints (l);
     }
     return p;
@@ -378,6 +430,9 @@ void GrainShaperProcessor::applyPattern (const gs::rhythm::Pattern& p)
         setParam (PID::laneRate (l), (float) s.rate);
         setParam (PID::laneDepth (l), s.depth);
         setParam (PID::laneSmooth (l), s.smooth);
+        setParam (PID::laneHz (l), s.hz);
+        setParam (PID::laneSlope (l), (float) s.slope);
+        setParam (PID::laneSlopeAmt (l), s.slopeAmount);
         setParam (PID::laneOn (l), s.on ? 1.0f : 0.0f);
     }
     sendChangeMessage();
