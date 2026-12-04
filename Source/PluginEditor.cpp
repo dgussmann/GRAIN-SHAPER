@@ -454,9 +454,13 @@ void GrainShaperEditor::showPresetMenu()
     menu.addSubMenu ("My Presets", user);
     menu.addItem (900, "Open preset file...");
     menu.addItem (901, "Show presets folder");
+    menu.addSeparator();
+    menu.addItem (902, "Reset to Init (keep sample)");
+    menu.addItem (903, "Reset to Init and clear sample");
     menu.showMenuAsync (PopupMenu::Options().withTargetComponent (presetButton), [this, files] (int r)
     {
         if (r <= 0) return;
+        if (r == 902 || r == 903) { proc.resetToInit (r == 903); statusLabel.setText ({}, dontSendNotification); return; }
         if (r == 901) { auto f = GrainShaperProcessor::userPresetFolder(); f.createDirectory(); f.revealToUser(); return; }
         if (r == 900)
         {

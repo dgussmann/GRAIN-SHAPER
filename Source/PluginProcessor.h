@@ -101,6 +101,8 @@ public:
     juce::Result savePresetFile (const juce::File& file, const juce::String& name);
     juce::Result loadPresetFile (const juce::File& file);
     void applySoundDesign (const gs::rhythm::PresetDef& d);  // factory sound (keeps the sample)
+    /** Every knob back to its default and all rhythm lanes cleared and off. */
+    void resetToInit (bool clearSample);
     juce::String getPresetName() const { return presetName; }
     bool hostIsPlaying() const noexcept { return hostPlaying.load(); }
     double currentBpm() const noexcept { return bpm.load(); }

@@ -395,6 +395,26 @@ Result GrainShaperProcessor::loadPresetFile (const File& file)
     return Result::ok();
 }
 
+void GrainShaperProcessor::resetToInit (bool clearSample)
+{
+    for (auto* param : getParameters())
+        if (auto* rp = dynamic_cast<RangedAudioParameter*> (param))
+        {
+            rp->beginChangeGesture();
+            rp->setValueNotifyingHost (rp->getDefaultValue());
+            rp->endChangeGesture();
+        }
+    for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+    {
+        setLanePoints (l, gs::rhythm::flat (gs::rhythm::neutralY (l)), false);
+        setLaneGrid (l, gs::rhythm::gridIndex ("1/16"));
+    }
+    if (clearSample)
+        setSampleInternal (nullptr);
+    presetName = "Init";
+    sendChangeMessage();
+}
+
 void GrainShaperProcessor::applySoundDesign (const gs::rhythm::PresetDef& d)
 {
     for (auto& [id, value] : d.sound)
