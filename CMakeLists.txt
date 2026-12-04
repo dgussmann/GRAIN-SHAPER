@@ -17,7 +17,7 @@ FetchContent_Declare(JUCE
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
-set(GS_CORE_SOURCES Source/SampleData.cpp Source/GrainEngine.cpp)
+set(GS_CORE_SOURCES Source/SampleData.cpp Source/GrainEngine.cpp Source/Rhythm.cpp)
 
 juce_add_plugin(GrainShaper
     PRODUCT_NAME "Grain Shaper"
@@ -38,7 +38,8 @@ juce_add_plugin(GrainShaper
 target_sources(GrainShaper PRIVATE
     ${GS_CORE_SOURCES}
     Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp)
+    Source/PluginEditor.cpp
+    Source/RhythmView.cpp)
 
 target_compile_definitions(GrainShaper PUBLIC
     JUCE_WEB_BROWSER=0
@@ -54,6 +55,6 @@ if(GS_BUILD_TESTS)
     juce_add_console_app(GrainShaperTests PRODUCT_NAME "GrainShaperTests")
     target_sources(GrainShaperTests PRIVATE Tests/SelfTest.cpp ${GS_CORE_SOURCES})
     target_compile_definitions(GrainShaperTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
-    target_link_libraries(GrainShaperTests PRIVATE juce::juce_audio_formats juce::juce_dsp
+    target_link_libraries(GrainShaperTests PRIVATE juce::juce_audio_formats juce::juce_dsp juce::juce_data_structures
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()

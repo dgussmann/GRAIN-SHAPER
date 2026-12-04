@@ -12,10 +12,19 @@ Ableton project, so it reopens even if the original file moves.
 - **Pitch**: Pitch, Fine, Random pitch, Key Track (C3 = original pitch).
 - **Space**: Pan Spread, Width. **Envelope**: ADSR. **Filter**: LP / HP / BP, Cutoff, Resonance. **Output**: Volume.
 
+## Rhythm section (checkpoint 2)
+- Lanes: **Volume, Position (moves the playhead), Pitch, Filter, Pan, Density**. Each has On, Rate, Grid, Depth and Smooth.
+- Rates: 8 bars to 1/32, including dotted (D) and triplet (T). Swing. Mode: **Sync** (follows Ableton) or **Retrigger** (restarts on each new note).
+- **Point** tool: click to add, drag to move, double-click to delete, Alt-drag/right-drag a segment to bend it, Shift = no snap.
+- **Draw** tool: paint step blocks on the grid.
+- **Shapes**: basic LFO shapes, ShaperBox-style gates/pumps/stairs, HALion Sonic-style step modulator (with slope) and trance gates.
+- **Presets**: Playhead, Pitch, Filter, Gate, Combo and HALion-style groups; **Save** stores your own in `~/Music/Grain Shaper/Rhythms`.
+- A Filter lane switches the filter to Low Pass if it is set to Off.
+
 ## Roadmap
 1. ✅ Sample + granular engine + basic UI
-2. Rhythm editor (Volume lane) synced to tempo
-3. Position, Pitch, Filter, Density, Pan lanes; LFO mode; grain trigger lane
+2. ✅ Rhythm editor: 6 lanes, tempo sync, shapes, presets
+3. Grain trigger lane, free-Hz LFO mode
 4. Patterns, presets, visuals, CPU polish
 
 ## Build

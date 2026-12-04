@@ -45,7 +45,7 @@ namespace gs
     struct Modulation
     {
         float volume = 1.0f;      // 0..1 multiplier
-        float position = 0.0f;    // added, in region fraction
+        float position = 0.0f;    // offset of the grain read point, in region fractions (wraps)
         float pitch = 0.0f;       // added semitones
         float density = 1.0f;     // multiplier
         float cutoff = 0.0f;      // added octaves
@@ -117,6 +117,7 @@ namespace gs
 
         juce::dsp::StateVariableTPTFilter<float> filter;
         FilterType lastFilter = FilterType::Off;
+        float lastGain = -1.0f;
         juce::AudioBuffer<float> scratch;
 
         // display

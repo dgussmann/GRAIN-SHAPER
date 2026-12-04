@@ -1,6 +1,7 @@
 // Command-line self-test for the Grain Shaper engine. Exit code 0 = all passed.
 #include "../Source/GrainEngine.h"
 #include "../Source/SampleData.h"
+#include "../Source/Rhythm.h"
 #include <cstdio>
 
 using namespace juce;
@@ -185,6 +186,142 @@ int main (int argc, char** argv)
                "loads a mono WAV file (" + r.getErrorMessage() + ")");
         check (gs::isAudioFile ("x.FLAC") && gs::isAudioFile ("a.mp3") && ! gs::isAudioFile ("a.txt"), "recognises audio file types");
         f.deleteFile();
+    }
+
+
+    // ---------------- rhythm section ----------------
+    namespace R = gs::rhythm;
+
+    // 10. curve evaluation: steps are sharp, ramps are linear, curves bend
+    {
+        auto st = R::steps ({ 0.0f, 1.0f, 0.25f, 0.75f });
+        const bool stepsOk = std::abs (R::evaluate (st, 0.1f) - 0.0f) < 1e-4f && std::abs (R::evaluate (st, 0.3f) - 1.0f) < 1e-4f
+                          && std::abs (R::evaluate (st, 0.25f) - 1.0f) < 1e-4f && std::abs (R::evaluate (st, 0.9f) - 0.75f) < 1e-4f;
+        check (stepsOk, "step shapes jump exactly on the step boundaries");
+        R::Points ramp { { 0, 0, 0 }, { 1, 1, 0 } };
+        check (std::abs (R::evaluate (ramp, 0.3f) - 0.3f) < 1e-4f, "straight ramps are linear");
+        ramp[0].curve = 0.8f;
+        check (R::evaluate (ramp, 0.5f) < 0.2f, "positive curve bends a ramp (slow start)");
+        auto sl = R::steps ({ 0.0f, 1.0f }, 0.5f);
+        check (std::abs (R::evaluate (sl, 0.375f) - 0.5f) < 0.02f, "HALion-style slope glides between steps");
+    }
+
+    // 11. timing: straight, dotted and triplet rates
+    {
+        check (std::abs (R::rateBeats (R::rateIndex ("1/4")) - 1.0) < 1e-9
+            && std::abs (R::rateBeats (R::rateIndex ("1/8 D")) - 0.75) < 1e-9
+            && std::abs (R::rateBeats (R::rateIndex ("1/8 T")) - 1.0 / 3.0) < 1e-9
+            && std::abs (R::rateBeats (R::rateIndex ("2 bars")) - 8.0) < 1e-9, "rates: 1/4 = 1 beat, 1/8 D = 0.75, 1/8 T = 1/3, 2 bars = 8");
+        check (R::gridSteps (R::rateIndex ("1 bar"), R::gridIndex ("1/16")) == 16
+            && R::gridSteps (R::rateIndex ("1 bar"), R::gridIndex ("1/8 T")) == 12, "1 bar holds 16 sixteenths or 12 eighth-triplets");
+        const float sw = R::applySwing (0.0625f * 1.2f, 16, 0.3f);
+        check (sw < 0.0625f && std::abs (R::applySwing (0.125f, 16, 0.3f) - 0.125f) < 1e-5f, "swing delays every second step and keeps pairs aligned");
+    }
+
+    // 12. paint tool and serialisation
+    {
+        auto p = R::flat (1.0f);
+        R::paintBlock (p, 0.25f, 0.5f, 0.0f);
+        check (R::evaluate (p, 0.1f) > 0.99f && R::evaluate (p, 0.3f) < 0.01f && R::evaluate (p, 0.6f) > 0.99f, "Draw tool paints a step block");
+        auto back = R::fromString (R::toString (p));
+        bool same = back.size() == p.size();
+        for (float x = 0; x < 1.0f && same; x += 0.01f) same = std::abs (R::evaluate (back, x) - R::evaluate (p, x)) < 1e-3f;
+        check (same, "lane curves survive saving and loading");
+        const auto& pr = R::factoryPresets();
+        auto t = R::patternToTree (pr[0].pattern);
+        auto pb = R::patternFromTree (t);
+        check (pb.lanes[R::Position].on && pb.lanes[R::Position].rate == pr[0].pattern.lanes[R::Position].rate, "rhythm presets survive saving and loading");
+    }
+
+    // 13. every preset and shape is valid
+    {
+        bool ok = true;
+        int lanesUsed = 0, playhead = 0, filter = 0, pitch = 0;
+        for (auto& d : R::factoryPresets())
+            for (int l = 0; l < R::NumLanes; ++l)
+            {
+                const auto& s = d.pattern.lanes[(size_t) l];
+                if (s.points.size() < 2 || s.points.front().x != 0.0f || s.points.back().x != 1.0f) ok = false;
+                for (size_t i = 1; i < s.points.size(); ++i) if (s.points[i].x < s.points[i - 1].x) ok = false;
+                if (s.on) { ++lanesUsed; playhead += l == R::Position; filter += l == R::Filter; pitch += l == R::Pitch; }
+            }
+        for (int i = 0; i < (int) R::shapes().size(); ++i)
+        {
+            auto pts = R::makeShape (i);
+            if (pts.size() < 2 || pts.front().x != 0.0f || pts.back().x != 1.0f) ok = false;
+        }
+        check (ok, String ((int) R::factoryPresets().size()) + " presets and " + String ((int) R::shapes().size()) + " shapes are well formed");
+        check (playhead >= 5 && filter >= 5 && pitch >= 5, "presets move the playhead (" + String (playhead) + "), filter (" + String (filter)
+                                                            + ") and pitch (" + String (pitch) + ")");
+    }
+
+    // 14. tempo-synced volume gate really chops the audio on the beat
+    {
+        R::Modulator m;
+        m.prepare (48000.0);
+        m.setTable (R::Volume, R::gate ({ 1, 1, 1, 1 }, 0.5f)); // quarter notes, on for the first half
+        std::array<R::LaneRuntime, R::NumLanes> lanes;
+        lanes[R::Volume].on = true; lanes[R::Volume].cycleBeats = 4.0; lanes[R::Volume].gridSteps = 16; lanes[R::Volume].depth = 1.0f;
+
+        gs::GrainEngine e;
+        e.prepare (48000.0, 512);
+        e.setSample (sine);
+        e.noteOn (60, 1.0f);
+        auto q = p; q.density = 80; q.sizeMs = 60;
+        const double bpm = 120.0, beatsPerSample = bpm / 60.0 / 48000.0;
+        const int total = 48000 * 2; // 4 beats at 120 BPM
+        AudioBuffer<float> out (2, total); out.clear();
+        for (int pos = 0; pos < total; pos += 32)
+        {
+            const auto mod = m.compute (pos * beatsPerSample, lanes, 0.0f, true, 32);
+            e.render (out, pos, 32, q, mod);
+        }
+        // beat 2 (samples 24000..36000): first half on, second half off
+        const float onRms  = out.getRMSLevel (0, 24000 + 1000, 10000);
+        const float offRms = out.getRMSLevel (0, 36000 + 1000, 10000);
+        check (onRms > 0.05f && offRms < onRms * 0.02f, "volume lane gates in time with 120 BPM (on " + String (onRms, 3) + ", off " + String (offRms, 5) + ")");
+
+        // pitch lane: +12 semitones on the 2nd half
+        R::Modulator mp;
+        mp.prepare (48000.0);
+        mp.setTable (R::Pitch, R::semitoneSteps ({ 0, 12 }, 12.0f));
+        std::array<R::LaneRuntime, R::NumLanes> pl;
+        pl[R::Pitch].on = true; pl[R::Pitch].cycleBeats = 4.0; pl[R::Pitch].depth = 12.0f;
+        const auto m1 = mp.compute (0.5, pl, 0.0f, true, 32);
+        const auto m2 = mp.compute (2.5, pl, 0.0f, true, 32);
+        check (std::abs (m1.pitch) < 0.01f && std::abs (m2.pitch - 12.0f) < 0.01f, "pitch lane steps 0 -> +12 semitones");
+
+        // filter lane closes the filter by the depth in octaves
+        R::Modulator mf;
+        mf.prepare (48000.0);
+        mf.setTable (R::Filter, R::steps ({ 1.0f, 0.0f }));
+        std::array<R::LaneRuntime, R::NumLanes> fl;
+        fl[R::Filter].on = true; fl[R::Filter].cycleBeats = 1.0; fl[R::Filter].depth = 5.0f;
+        check (std::abs (mf.compute (0.25, fl, 0, true, 32).cutoff) < 0.01f && std::abs (mf.compute (0.75, fl, 0, true, 32).cutoff + 5.0f) < 0.01f,
+               "filter lane sweeps the cutoff down 5 octaves at 1/4 rate");
+
+        // position lane moves the read point
+        R::Modulator mpos;
+        mpos.prepare (48000.0);
+        mpos.setTable (R::Position, R::steps ({ 0.5f, 1.0f }));
+        std::array<R::LaneRuntime, R::NumLanes> ppl;
+        ppl[R::Position].on = true; ppl[R::Position].cycleBeats = 0.5; ppl[R::Position].depth = 0.5f;
+        gs::GrainEngine e2;
+        e2.prepare (48000.0, 512);
+        e2.setSample (sine);
+        e2.noteOn (60, 1.0f);
+        auto q2 = p; q2.position = 0.2f;
+        AudioBuffer<float> o2 (2, 32);
+        float before = -1, after = -1;
+        for (int pos = 0; pos < 12000; pos += 32)
+        {
+            o2.clear();
+            e2.render (o2, 0, 32, q2, mpos.compute (pos * beatsPerSample, ppl, 0, true, 32));
+            if (pos == 2880) before = e2.getPlayhead();
+            if (pos == 8960) after = e2.getPlayhead();
+        }
+        check (std::abs (before - 0.2f) < 0.01f && std::abs (after - 0.45f) < 0.01f,
+               "position lane jumps the playhead on the 1/16 beat (" + String (before, 3) + " -> " + String (after, 3) + ")");
     }
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");

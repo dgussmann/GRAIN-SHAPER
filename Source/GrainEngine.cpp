@@ -111,7 +111,7 @@ namespace gs
 
         const double regionLen = std::max (1.0, hi - lo);
         const double sprayFrames = (double) (uni (rng) * 2.0f - 1.0f) * p.spray * regionLen * 0.5;
-        double centre = v.scanPos + sprayFrames;
+        double centre = v.scanPos + (double) mod.position * regionLen + sprayFrames;
         // keep inside the region (wrap)
         while (centre < lo) centre += regionLen;
         while (centre >= hi) centre -= regionLen;
@@ -163,7 +163,7 @@ namespace gs
         const float grainGain = 1.0f / std::sqrt (overlap);
 
         const double fileStep = sample->sampleRate / hostRate; // scan moves in file frames per output sample
-        const double posFrames = lo + juce::jlimit (0.0, 1.0, (double) (p.position + mod.position)) * regionLen;
+        const double posFrames = lo + juce::jlimit (0.0, 1.0, (double) p.position) * regionLen;
 
         juce::ADSR::Parameters envParams { std::max (0.001f, p.attack), std::max (0.001f, p.decay), p.sustain, std::max (0.005f, p.release) };
 
@@ -260,7 +260,10 @@ namespace gs
             else if ((int) v.order > newestVoiceOrder)
             {
                 newestVoiceOrder = (int) v.order;
-                newestPlayhead = (float) (v.scanPos / sampleLen);
+                double ph = v.scanPos + (double) mod.position * regionLen;
+                while (ph >= hi) ph -= regionLen;
+                while (ph < lo)  ph += regionLen;
+                newestPlayhead = (float) (ph / sampleLen);
             }
         }
 
@@ -298,10 +301,13 @@ namespace gs
 
         // --- output
         const float gain = juce::Decibels::decibelsToGain (p.volumeDb) * juce::jlimit (0.0f, 1.0f, mod.volume);
+        // ramp from the previous block's gain so rhythmic volume changes don't click
+        const float startGain = lastGain < 0.0f ? gain : lastGain;
+        lastGain = gain;
         for (int ch = 0; ch < std::min (2, out.getNumChannels()); ++ch)
-            out.addFrom (ch, start, scratch, ch, 0, numSamples, gain);
+            out.addFromWithRamp (ch, start, scratch.getReadPointer (ch), numSamples, startGain, gain);
         if (out.getNumChannels() == 1)
-            out.addFrom (0, start, scratch, 1, 0, numSamples, gain);
+            out.addFromWithRamp (0, start, scratch.getReadPointer (1), numSamples, startGain, gain);
 
         // --- display snapshot
         int n = 0;

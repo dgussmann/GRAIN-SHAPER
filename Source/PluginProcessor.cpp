@@ -7,6 +7,12 @@ GrainShaperProcessor::GrainShaperProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
+    for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+    {
+        lanePoints[(size_t) l] = gs::rhythm::flat (gs::rhythm::neutralY (l));
+        laneGrid[(size_t) l].store (gs::rhythm::gridIndex ("1/16"));
+        modulator.setTable (l, lanePoints[(size_t) l]);
+    }
    #if JUCE_LINUX
     // Used only by the Linux screenshot check: preload a sample.
     if (auto path = SystemStats::getEnvironmentVariable ("GRAIN_SHAPER_PRELOAD", {}); path.isNotEmpty())
@@ -57,6 +63,23 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::resonance, 1 }, "Resonance", NormalisableRange<float> (0, 1), 0.2f, pct));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::volume, 1 }, "Volume", NormalisableRange<float> (-48, 6), -6.0f,
                                                 fmt ([] (float v) { return String (v, 1) + " dB"; })));
+
+    // ---- rhythm
+    add (std::make_unique<AudioParameterChoice> (ParameterID { PID::rhythmMode, 1 }, "Rhythm Mode", StringArray { "Sync", "Retrigger" }, 0));
+    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::swing, 1 }, "Swing", NormalisableRange<float> (0, 0.6f), 0.0f, pct));
+    add (std::make_unique<AudioParameterBool> (ParameterID { PID::pitchSnap, 1 }, "Pitch Snap", true));
+    for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+    {
+        const auto name = gs::rhythm::laneName (l);
+        add (std::make_unique<AudioParameterBool> (ParameterID { PID::laneOn (l), 1 }, name + " Lane On", false));
+        add (std::make_unique<AudioParameterChoice> (ParameterID { PID::laneRate (l), 1 }, name + " Rate", gs::rhythm::rateNames(),
+                                                     gs::rhythm::rateIndex ("1 bar")));
+        add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneDepth (l), 1 }, name + " Depth", gs::rhythm::depthRange (l),
+                                                    gs::rhythm::defaultDepth (l),
+                                                    fmt ([l] (float v) { return gs::rhythm::depthText (l, v); })));
+        add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneSmooth (l), 1 }, name + " Smooth", skewed (0.0f, 250.0f, 30.0f), 0.0f,
+                                                    fmt ([] (float v) { return String (roundToInt (v)) + " ms"; })));
+    }
     return layout;
 }
 
@@ -69,6 +92,7 @@ bool GrainShaperProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 void GrainShaperProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate, samplesPerBlock);
+    modulator.prepare (sampleRate);
     keyboardState.reset();
 }
 
@@ -120,26 +144,94 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
     const int numSamples = buffer.getNumSamples();
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
 
-    const auto params = currentParams();
-    const gs::Modulation mod; // rhythm lanes arrive in checkpoint 2
+    const auto baseParams = currentParams();
+    const double sr = getSampleRate() > 0 ? getSampleRate() : 44100.0;
 
-    // Render between MIDI events so notes start sample-accurately.
+    // ---- host tempo / position
+    double tempo = 120.0, ppq = 0.0;
+    bool playing = false, havePpq = false;
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+        {
+            if (auto b = pos->getBpm()) tempo = jlimit (20.0, 999.0, *b);
+            if (auto q = pos->getPpqPosition()) { ppq = *q; havePpq = true; }
+            playing = pos->getIsPlaying();
+        }
+    bpm.store (tempo);
+    hostPlaying.store (playing);
+    const double beatsPerSample = tempo / (60.0 * sr);
+    const bool retrigger = apvts.getRawParameterValue (PID::rhythmMode)->load() > 0.5f;
+    const bool useHost = ! retrigger && playing && havePpq;
+
+    // ---- lane settings for this block
+    std::array<gs::rhythm::LaneRuntime, gs::rhythm::NumLanes> lanes;
+    bool filterLaneOn = false;
+    for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+    {
+        auto& rt = lanes[(size_t) l];
+        rt.on = apvts.getRawParameterValue (PID::laneOn (l))->load() > 0.5f;
+        const int rate = (int) apvts.getRawParameterValue (PID::laneRate (l))->load();
+        rt.cycleBeats = gs::rhythm::rateBeats (rate);
+        rt.gridSteps = gs::rhythm::gridSteps (rate, laneGrid[(size_t) l].load());
+        rt.depth = apvts.getRawParameterValue (PID::laneDepth (l))->load();
+        rt.smoothMs = apvts.getRawParameterValue (PID::laneSmooth (l))->load();
+        if (l == gs::rhythm::Filter && rt.on && rt.depth > 0.0f) filterLaneOn = true;
+    }
+    const float swing = apvts.getRawParameterValue (PID::swing)->load();
+    const bool snap = apvts.getRawParameterValue (PID::pitchSnap)->load() > 0.5f;
+
+    auto params = baseParams;
+    if (filterLaneOn && params.filter == gs::FilterType::Off)
+        params.filter = gs::FilterType::LowPass; // a filter lane needs a filter to move
+
+    auto beatAt = [&] (int offset) { return useHost ? ppq + offset * beatsPerSample
+                                                    : internalBeat + offset * beatsPerSample; };
+
+    // Render in short slices so the drawn rhythm is followed closely, splitting at MIDI events.
+    constexpr int kSlice = 32;
+    auto renderRange = [&] (int from, int to)
+    {
+        for (int p = from; p < to; p += kSlice)
+        {
+            const int n = jmin (kSlice, to - p);
+            const auto mod = modulator.compute (beatAt (p), lanes, swing, snap, n);
+            engine.render (buffer, p, n, params, mod);
+        }
+    };
+
     int pos = 0;
     for (const auto meta : midi)
     {
         const int at = jlimit (0, numSamples, meta.samplePosition);
-        if (at > pos)
-        {
-            engine.render (buffer, pos, at - pos, params, mod);
-            pos = at;
-        }
+        if (at > pos) { renderRange (pos, at); pos = at; }
         const auto m = meta.getMessage();
-        if (m.isNoteOn())                               engine.noteOn (m.getNoteNumber(), m.getFloatVelocity());
-        else if (m.isNoteOff())                         engine.noteOff (m.getNoteNumber());
-        else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.allNotesOff();
+        if (m.isNoteOn())
+        {
+            // a new phrase restarts the rhythm (always in Retrigger mode, and in Sync mode while the host is stopped)
+            if (heldNotes == 0 && ! useHost)
+            {
+                internalBeat = -at * beatsPerSample;
+                modulator.reset();
+            }
+            ++heldNotes;
+            engine.noteOn (m.getNoteNumber(), m.getFloatVelocity());
+        }
+        else if (m.isNoteOff())
+        {
+            heldNotes = jmax (0, heldNotes - 1);
+            engine.noteOff (m.getNoteNumber());
+        }
+        else if (m.isAllNotesOff() || m.isAllSoundOff())
+        {
+            heldNotes = 0;
+            engine.allNotesOff();
+        }
     }
     if (pos < numSamples)
-        engine.render (buffer, pos, numSamples - pos, params, mod);
+        renderRange (pos, numSamples);
+
+    internalBeat += numSamples * beatsPerSample;
+    if (internalBeat > 1.0e6) internalBeat = std::fmod (internalBeat, 32.0);
 }
 
 //==============================================================================
@@ -180,6 +272,11 @@ void GrainShaperProcessor::getStateInformation (MemoryBlock& dest)
         sampleTree.setProperty ("flac", gs::encodeSample (*s).toBase64Encoding(), nullptr);
     }
     state.appendChild (sampleTree, nullptr);
+    {
+        auto rhythmTree = gs::rhythm::patternToTree (currentPattern());
+        rhythmTree.removeProperty ("swing", nullptr); // swing, rates, depths etc. live in the parameters
+        state.appendChild (rhythmTree, nullptr);
+    }
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
 }
@@ -193,7 +290,19 @@ void GrainShaperProcessor::setStateInformation (const void* data, int size)
 
     auto sampleTree = state.getChildWithName ("SAMPLE");
     state.removeChild (sampleTree, nullptr);
+    auto rhythmTree = state.getChildWithName ("RHYTHM");
+    state.removeChild (rhythmTree, nullptr);
     apvts.replaceState (state);
+
+    if (rhythmTree.isValid())
+    {
+        const auto pat = gs::rhythm::patternFromTree (rhythmTree);
+        for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+        {
+            setLanePoints (l, pat.lanes[(size_t) l].points, false);
+            laneGrid[(size_t) l].store (pat.lanes[(size_t) l].grid);
+        }
+    }
 
     if (sampleTree.isValid() && sampleTree.hasProperty ("flac"))
     {
@@ -205,6 +314,78 @@ void GrainShaperProcessor::setStateInformation (const void* data, int size)
                               File::isAbsolutePath (path) ? File (path) : File(), s).wasOk())
             setSampleInternal (s);
     }
+}
+
+//==============================================================================
+gs::rhythm::Points GrainShaperProcessor::getLanePoints (int lane) const
+{
+    const ScopedLock sl (laneLock);
+    return lanePoints[(size_t) jlimit (0, gs::rhythm::NumLanes - 1, lane)];
+}
+
+void GrainShaperProcessor::setLanePoints (int lane, const gs::rhythm::Points& pts, bool switchOn)
+{
+    if (! isPositiveAndBelow (lane, (int) gs::rhythm::NumLanes)) return;
+    auto copy = pts;
+    gs::rhythm::normalise (copy);
+    {
+        const ScopedLock sl (laneLock);
+        lanePoints[(size_t) lane] = copy;
+    }
+    modulator.setTable (lane, copy);
+    if (switchOn && apvts.getRawParameterValue (PID::laneOn (lane))->load() < 0.5f)
+        setParam (PID::laneOn (lane), 1.0f);
+}
+
+int GrainShaperProcessor::getLaneGrid (int lane) const { return laneGrid[(size_t) jlimit (0, gs::rhythm::NumLanes - 1, lane)].load(); }
+void GrainShaperProcessor::setLaneGrid (int lane, int g) { if (isPositiveAndBelow (lane, (int) gs::rhythm::NumLanes)) laneGrid[(size_t) lane].store (g); }
+
+void GrainShaperProcessor::setParam (const String& id, float value)
+{
+    if (auto* p = apvts.getParameter (id))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 (value));
+        p->endChangeGesture();
+    }
+}
+
+gs::rhythm::Pattern GrainShaperProcessor::currentPattern() const
+{
+    gs::rhythm::Pattern p;
+    p.swing = apvts.getRawParameterValue (PID::swing)->load();
+    for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+    {
+        auto& s = p.lanes[(size_t) l];
+        s.on = apvts.getRawParameterValue (PID::laneOn (l))->load() > 0.5f;
+        s.rate = (int) apvts.getRawParameterValue (PID::laneRate (l))->load();
+        s.grid = getLaneGrid (l);
+        s.depth = apvts.getRawParameterValue (PID::laneDepth (l))->load();
+        s.smooth = apvts.getRawParameterValue (PID::laneSmooth (l))->load();
+        s.points = getLanePoints (l);
+    }
+    return p;
+}
+
+void GrainShaperProcessor::applyPattern (const gs::rhythm::Pattern& p)
+{
+    setParam (PID::swing, p.swing);
+    for (int l = 0; l < gs::rhythm::NumLanes; ++l)
+    {
+        const auto& s = p.lanes[(size_t) l];
+        setLanePoints (l, s.points, false);
+        setLaneGrid (l, s.grid);
+        setParam (PID::laneRate (l), (float) s.rate);
+        setParam (PID::laneDepth (l), s.depth);
+        setParam (PID::laneSmooth (l), s.smooth);
+        setParam (PID::laneOn (l), s.on ? 1.0f : 0.0f);
+    }
+    sendChangeMessage();
+}
+
+File GrainShaperProcessor::userRhythmFolder()
+{
+    return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Grain Shaper").getChildFile ("Rhythms");
 }
 
 AudioProcessorEditor* GrainShaperProcessor::createEditor() { return new GrainShaperEditor (*this); }

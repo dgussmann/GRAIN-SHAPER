@@ -92,11 +92,78 @@ namespace gsui
         float playhead = -1.0f;
     };
 
-    /** Placeholder for the ShaperBox-style rhythm editor (checkpoint 2). */
-    class RhythmPlaceholder : public juce::Component
+    /** The drawing area of one rhythm lane. */
+    class CurveEditor : public juce::Component
     {
     public:
+        enum class Tool { Point, Draw };
+        explicit CurveEditor (GrainShaperProcessor&);
+        void setLane (int l) { lane = l; repaint(); }
+        int getLane() const noexcept { return lane; }
+        Tool tool = Tool::Point;
+
         void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+
+    private:
+        juce::Rectangle<float> plot() const;
+        float toX (float nx) const; float toY (float ny) const;
+        float fromX (float px) const; float fromY (float py) const;
+        int steps() const;
+        float snapX (float nx, bool free) const;
+        float snapY (float ny) const;
+        int hitPoint (juce::Point<float> p) const;
+        int segmentAt (float nx) const;
+        void commit();
+        void paintCell (float nx, float ny);
+
+        GrainShaperProcessor& proc;
+        int lane = 0;
+        gs::rhythm::Points pts;
+        enum class Drag { None, Point, Bend, Paint } drag = Drag::None;
+        int dragIndex = -1;
+        float bendStart = 0.0f, bendStartY = 0.0f;
+        int hover = -1;
+    };
+
+    /** ShaperBox / HALion-style rhythm section: lane tabs, timing, tools, shapes and presets. */
+    class RhythmView : public juce::Component, private juce::Timer
+    {
+    public:
+        explicit RhythmView (GrainShaperProcessor&);
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        void selectLane (int l);
+        void refresh();
+
+    private:
+        void timerCallback() override;
+        void showShapesMenu();
+        void showPresetsMenu();
+        void saveUserRhythm();
+
+        GrainShaperProcessor& proc;
+        int lane = 0;
+
+        juce::OwnedArray<juce::TextButton> tabs;
+        juce::ToggleButton onToggle { "On" };
+        juce::ComboBox rateBox, gridBox, modeBox;
+        juce::Slider depthSlider, smoothSlider, swingSlider;
+        juce::Label rateLabel, gridLabel, depthLabel, smoothLabel, swingLabel, modeLabel;
+        juce::TextButton pointTool { "Point" }, drawTool { "Draw" }, shapesButton { "Shapes" },
+                         clearButton { "Clear" }, presetsButton { "Presets" }, saveButton { "Save" };
+        juce::ToggleButton snapToggle { "Pitch Snap" };
+        CurveEditor curve;
+
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> onAtt, snapAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> rateAtt, modeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> depthAtt, smoothAtt, swingAtt;
+        std::unique_ptr<juce::FileChooser> chooser;
+        juce::String presetName { "Presets" };
     };
 }
 
@@ -125,7 +192,7 @@ private:
     juce::Label sampleLabel, statusLabel;
     juce::ToggleButton keyTrack { "Key Track" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> keyTrackAttachment;
-    gsui::RhythmPlaceholder rhythm;
+    gsui::RhythmView rhythm;
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;
 

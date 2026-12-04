@@ -56,10 +56,12 @@ void GsLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, f
 void GsLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool over, bool down)
 {
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (down ? Pal::accent.withAlpha (0.5f) : over ? Pal::panelHi.brighter (0.15f) : Pal::panelHi);
+    const bool on = b.getToggleState();
+    g.setColour (down ? Pal::accent.withAlpha (0.5f) : on ? Pal::accent.withAlpha (0.28f)
+                 : over ? Pal::panelHi.brighter (0.15f) : Pal::panelHi);
     g.fillRoundedRectangle (r, 5.0f);
-    g.setColour (Pal::accent.withAlpha (0.7f));
-    g.drawRoundedRectangle (r, 5.0f, 1.0f);
+    g.setColour (on ? Pal::accent : Pal::accent.withAlpha (0.55f));
+    g.drawRoundedRectangle (r, 5.0f, on ? 1.5f : 1.0f);
 }
 
 void GsLookAndFeel::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox&)
@@ -304,48 +306,8 @@ void WaveformView::filesDropped (const StringArray& files, int, int)
 }
 
 //==============================================================================
-void RhythmPlaceholder::paint (Graphics& g)
-{
-    auto r = getLocalBounds().toFloat();
-    g.setColour (Pal::panel);
-    g.fillRoundedRectangle (r, 8.0f);
-    g.setColour (Pal::outline);
-    g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
-
-    auto inner = r.reduced (14.0f, 10.0f);
-    g.setColour (Pal::accent);
-    g.setFont (FontOptions (13.0f, Font::bold));
-    g.drawText ("RHYTHM", inner.removeFromTop (18), Justification::centredLeft);
-
-    // a faint preview of a drawn gate pattern
-    auto lane = inner.reduced (0, 6);
-    g.setColour (Pal::outline);
-    for (int i = 0; i <= 16; ++i)
-    {
-        const float x = lane.getX() + lane.getWidth() * (float) i / 16.0f;
-        g.drawVerticalLine ((int) x, lane.getY(), lane.getBottom());
-    }
-    Path p;
-    const float steps[] = { 1, .2f, .8f, .2f, 1, .5f, .8f, 0, 1, .2f, .7f, .3f, 1, .6f, .4f, .9f };
-    p.startNewSubPath (lane.getX(), lane.getBottom());
-    for (int i = 0; i < 16; ++i)
-    {
-        const float x0 = lane.getX() + lane.getWidth() * (float) i / 16.0f;
-        const float x1 = lane.getX() + lane.getWidth() * (float) (i + 1) / 16.0f;
-        const float y = lane.getBottom() - steps[i] * lane.getHeight();
-        p.lineTo (x0, y); p.lineTo (x1 - 3, y); p.lineTo (x1 - 3, lane.getBottom());
-    }
-    g.setColour (Pal::accent.withAlpha (0.12f));
-    g.fillPath (p);
-    g.setColour (Pal::text.withAlpha (0.55f));
-    g.setFont (FontOptions (15.0f));
-    g.drawText ("Rhythm editor arrives in checkpoint 2  (draw Volume, Position, Pitch, Filter... in sync with Ableton)",
-                lane, Justification::centred);
-}
-
-//==============================================================================
 GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
-    : AudioProcessorEditor (p), proc (p), waveform (p),
+    : AudioProcessorEditor (p), proc (p), waveform (p), rhythm (p),
       keyboard (p.keyboardState, MidiKeyboardComponent::horizontalKeyboard)
 {
     setLookAndFeel (&lnf);
@@ -403,7 +365,7 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
 
     proc.addChangeListener (this);
     updateSampleLabel();
-    setSize (1060, 760);
+    setSize (1120, 880);
 }
 
 GrainShaperEditor::~GrainShaperEditor()
@@ -431,6 +393,7 @@ Choice& GrainShaperEditor::choice (const char* id, const char* caption)
 void GrainShaperEditor::changeListenerCallback (ChangeBroadcaster*)
 {
     updateSampleLabel();
+    rhythm.refresh();
     waveform.repaint();
 }
 
@@ -499,7 +462,7 @@ void GrainShaperEditor::resized()
     keyboard.setBounds (area.removeFromBottom (70).reduced (0, 6));
     keyboard.setKeyWidth ((float) keyboard.getWidth() / 50.0f); // C1..C8 = 50 white keys
 
-    waveform.setBounds (area.removeFromTop (180));
+    waveform.setBounds (area.removeFromTop (160));
     area.removeFromTop (8);
 
     sectionRects.clear();
@@ -515,31 +478,29 @@ void GrainShaperEditor::resized()
             auto r = row.removeFromLeft (w);
             row.removeFromLeft (gap);
             sectionRects.push_back ({ s.title, r });
-            auto inner = r.reduced (6, 4).withTrimmedTop (16);
+            auto inner = r.reduced (4, 4).withTrimmedTop (16);
             const int cw = inner.getWidth() / (int) s.ids.size();
             for (auto* id : s.ids)
             {
                 auto cell = inner.removeFromLeft (cw);
                 if (String (id) == PID::keyTrack)
-                    keyTrack.setBounds (cell.withSizeKeepingCentre (cell.getWidth() - 4, 26));
+                    keyTrack.setBounds (cell.withSizeKeepingCentre (cell.getWidth() - 2, 26));
                 else if (auto* c = byId[id])
                     c->setBounds (cell);
             }
         }
     };
 
-    const int rowH = 104;
+    const int rowH = 100;
     layoutRow (area.removeFromTop (rowH), { { "GRAIN", { PID::position, PID::scanMode, PID::scanSpeed, PID::spray,
-                                                         PID::size, PID::density, PID::window, PID::reverse }, 8 } });
+                                                         PID::size, PID::density, PID::window, PID::reverse }, 8 },
+                                            { "SPACE", { PID::panSpread, PID::width }, 2 },
+                                            { "OUTPUT", { PID::volume }, 1.1f } });
     area.removeFromTop (8);
     layoutRow (area.removeFromTop (rowH), { { "PITCH", { PID::pitch, PID::fine, PID::pitchRandom, PID::keyTrack }, 4 },
-                                            { "SPACE", { PID::panSpread, PID::width }, 2 },
-                                            { "OUTPUT", { PID::volume }, 1.2f } });
+                                            { "ENVELOPE", { PID::attack, PID::decay, PID::sustain, PID::release }, 4 },
+                                            { "FILTER", { PID::filterType, PID::cutoff, PID::resonance }, 3 } });
     area.removeFromTop (8);
-    auto bottomRow = area.removeFromBottom (rowH);
-    area.removeFromBottom (8);
-    rhythm.setBounds (area);
-    layoutRow (bottomRow, { { "ENVELOPE", { PID::attack, PID::decay, PID::sustain, PID::release }, 4 },
-                            { "FILTER", { PID::filterType, PID::cutoff, PID::resonance }, 3 } });
+    rhythm.setBounds (area.withTrimmedBottom (2));
     repaint();
 }

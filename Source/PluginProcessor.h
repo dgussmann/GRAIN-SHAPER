@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "GrainEngine.h"
+#include "Rhythm.h"
 
 namespace PID
 {
@@ -30,6 +31,13 @@ namespace PID
     inline constexpr const char* cutoff      = "cutoff";
     inline constexpr const char* resonance   = "resonance";
     inline constexpr const char* volume      = "volume";
+    inline constexpr const char* rhythmMode  = "rhythmMode";
+    inline constexpr const char* swing       = "swing";
+    inline constexpr const char* pitchSnap   = "pitchSnap";
+    inline juce::String laneOn (int l)     { return gs::rhythm::laneId (l) + "On"; }
+    inline juce::String laneRate (int l)   { return gs::rhythm::laneId (l) + "Rate"; }
+    inline juce::String laneDepth (int l)  { return gs::rhythm::laneId (l) + "Depth"; }
+    inline juce::String laneSmooth (int l) { return gs::rhythm::laneId (l) + "Smooth"; }
 }
 
 class GrainShaperProcessor : public juce::AudioProcessor,
@@ -65,6 +73,19 @@ public:
     gs::SamplePtr getSample() const;
 
     const gs::GrainEngine& getEngine() const noexcept { return engine; }
+    const gs::rhythm::Modulator& getModulator() const noexcept { return modulator; }
+
+    // ---- rhythm lanes (message thread)
+    gs::rhythm::Points getLanePoints (int lane) const;
+    void setLanePoints (int lane, const gs::rhythm::Points& pts, bool switchOn = true);
+    int getLaneGrid (int lane) const;
+    void setLaneGrid (int lane, int gridIndex);
+    gs::rhythm::Pattern currentPattern() const;
+    void applyPattern (const gs::rhythm::Pattern& p);
+    void setParam (const juce::String& id, float value);
+    static juce::File userRhythmFolder();
+    bool hostIsPlaying() const noexcept { return hostPlaying.load(); }
+    double currentBpm() const noexcept { return bpm.load(); }
     gs::GrainParams currentParams() const;
 
     juce::AudioProcessorValueTreeState apvts;
@@ -75,6 +96,16 @@ private:
     void setSampleInternal (gs::SamplePtr s);
 
     gs::GrainEngine engine;
+    gs::rhythm::Modulator modulator;
+
+    mutable juce::CriticalSection laneLock;
+    std::array<gs::rhythm::Points, gs::rhythm::NumLanes> lanePoints;
+    std::array<std::atomic<int>, gs::rhythm::NumLanes> laneGrid;
+
+    double internalBeat = 0.0;
+    int heldNotes = 0;
+    std::atomic<bool> hostPlaying { false };
+    std::atomic<double> bpm { 120.0 };
 
     // sample hand-off (message thread -> audio thread)
     juce::SpinLock sampleLock;
