@@ -500,6 +500,115 @@ namespace gs::rhythm
                 add ("Pitch & Motion", "Scratch", [] { return Points { { 0, .5f, 0 }, { .125f, .8f, 0 }, { .25f, .5f, 0 }, { .375f, .8f, 0 }, { .5f, .5f, 0 },
                                                                        { .625f, .2f, 0 }, { .75f, .5f, 0 }, { .875f, .2f, 0 }, { 1, .5f, 0 } }; });
                 add ("Pitch & Motion", "Freeze & Jump", [] { return steps ({ .5f, .5f, .5f, .5f, .8f, .8f, .2f, .5f }); });
+
+                // ---- ShaperBox-style pitch shapes (original designs in the spirit of ShaperBox 3's Pitch categories).
+                // Values are semitones; at the Pitch lane's default depth (12) the lane spans -12..+12 st.
+                {
+                    auto S = [] (float st) { return jlimit (0.0f, 1.0f, 0.5f + st / 24.0f); };
+                    auto semis = [S] (std::vector<float> st, float slide = 0.0f)
+                    { std::vector<float> v; for (float x : st) v.push_back (S (x)); return steps (v, slide); };
+                    // n sawtooth ramps from lo to hi semitones, optionally getting denser towards the end
+                    auto saws = [S] (int n, float lo, float hi, float bendAmt, bool accelerate)
+                    {
+                        Points p;
+                        std::vector<float> edges;
+                        float total = 0;
+                        for (int i = 0; i < n; ++i) total += accelerate ? std::pow (0.82f, (float) i) : 1.0f;
+                        float x = 0;
+                        for (int i = 0; i < n; ++i)
+                        {
+                            const float w = (accelerate ? std::pow (0.82f, (float) i) : 1.0f) / total;
+                            p.push_back ({ x, S (lo), bendAmt });
+                            p.push_back ({ std::min (1.0f, x + w), S (hi), 0 });
+                            x += w;
+                        }
+                        p.push_back ({ 1.0f, S (lo), 0 });
+                        normalise (p);
+                        return p;
+                    };
+                    const char* B = "ShaperBox Pitch/Basic";
+                    add (B, "Unison (0 st)", [S] { return flat (S (0)); });
+                    add (B, "Octave Up", [S] { return flat (S (12)); });
+                    add (B, "Octave Down", [S] { return flat (S (-12)); });
+                    add (B, "Fifth Up", [S] { return flat (S (7)); });
+                    add (B, "Ramp Up 1 Oct", [S] { return Points { { 0, S (0), 0 }, { 1, S (12), 0 } }; });
+                    add (B, "Ramp Down 1 Oct", [S] { return Points { { 0, S (0), 0 }, { 1, S (-12), 0 } }; });
+                    add (B, "Triangle 1 Oct", [S] { return Points { { 0, S (-12), 0 }, { .5f, S (12), 0 }, { 1, S (-12), 0 } }; });
+                    add (B, "Square Octave", [semis] { return semis ({ 0, 12 }); });
+                    add (B, "Vibrato", [S, pi] { return sampled ([S, pi] (float x) { return S (0.6f * std::sin (16.0f * pi * x)); }, 96); });
+
+                    const char* G = "ShaperBox Pitch/Glide";
+                    add (G, "Glide Up 1 Oct", [S] { return Points { { 0, S (0), -0.5f }, { 1, S (12), 0 } }; });
+                    add (G, "Glide Down 1 Oct", [S] { return Points { { 0, S (0), -0.5f }, { 1, S (-12), 0 } }; });
+                    add (G, "Scoop In", [S] { return Points { { 0, S (-3), -0.6f }, { .12f, S (0), 0 }, { 1, S (0), 0 } }; });
+                    add (G, "Fall Off", [S] { return Points { { 0, S (0), 0 }, { .6f, S (0), 0.6f }, { 1, S (-12), 0 } }; });
+                    add (G, "Rise & Fall", [S] { return Points { { 0, S (0), -0.4f }, { .5f, S (7), 0.4f }, { 1, S (0), 0 } }; });
+                    add (G, "Portamento Steps", [semis] { return semis ({ 0, 7, 12, 7 }, 0.45f); });
+                    add (G, "Dive Bomb", [S] { return Points { { 0, S (0), 0 }, { .25f, S (0), 0.7f }, { 1, S (-24), 0 } }; });
+                    add (G, "Siren", [S, pi] { return sampled ([S, pi] (float x) { return S (7.0f * std::sin (4.0f * pi * x)); }, 64); });
+
+                    const char* P1 = "ShaperBox Pitch/Pattern 1";
+                    add (P1, "Octave Bounce 8ths", [semis] { return semis ({ 0, 12, 0, 12, 0, 12, 0, 12 }); });
+                    add (P1, "Fifth Bounce 8ths", [semis] { return semis ({ 0, 7, 0, 7, 0, 7, 0, 7 }); });
+                    add (P1, "Off-beat Octave", [semis] { return semis ({ 0, 0, 12, 0, 0, 0, 12, 0 }); });
+                    add (P1, "Up Down 8ths", [semis] { return semis ({ 0, 12, -12, 12, 0, 12, -12, 0 }); });
+                    add (P1, "Root Fifth Octave", [semis] { return semis ({ 0, 7, 12, 7, 0, 7, 12, 12 }); });
+
+                    const char* P2 = "ShaperBox Pitch/Pattern 2";
+                    add (P2, "Minor 16ths", [semis] { return semis ({ 0, 3, 7, 3, 0, 3, 7, 10, 0, 3, 7, 3, 12, 10, 7, 3 }); });
+                    add (P2, "Major 16ths", [semis] { return semis ({ 0, 4, 7, 4, 0, 4, 7, 11, 0, 4, 7, 4, 12, 11, 7, 4 }); });
+                    add (P2, "Gallop Octaves", [semis] { return semis ({ 0, 12, 12, 0, 12, 12, 0, 12, 12, 0, 12, 12, 0, 12, 0, 12 }); });
+                    add (P2, "Stutter Fifths", [semis] { return semis ({ 0, 0, 7, 7, 0, 0, 7, 12, 0, 0, 7, 7, 0, 12, 7, 0 }); });
+                    add (P2, "Climbing 16ths", [semis] { return semis ({ -12, -10, -8, -7, -5, -3, -1, 0, 2, 3, 5, 7, 8, 10, 11, 12 }); });
+
+                    const char* P3 = "ShaperBox Pitch/Pattern 3";
+                    add (P3, "Triplet Octaves", [semis] { return semis ({ 0, 12, 7, 0, 12, 7, 0, 12, 7, 0, 12, 7 }); });
+                    add (P3, "Dotted Fifths", [semis] { return semis ({ 0, 0, 0, 7, 7, 7, 12, 12, 0, 0, 0, 7, 7, 7, 5, 5 }); });
+                    add (P3, "Syncopated Jumps", [semis] { return semis ({ 0, 0, 12, 0, 0, 7, 0, 0, 12, 0, 5, 0, 0, 12, 0, -12 }); });
+                    add (P3, "3 Over 4", [semis] { return semis ({ 0, 7, 12, 0, 7, 12, 0, 7, 12, 0, 7, 12, 0, 7, 12, 0 }); });
+                    add (P3, "Call & Response", [semis] { return semis ({ 0, 3, 5, 7, 0, 0, 0, 0, 12, 10, 7, 5, -12, -12, -12, -12 }); });
+
+                    const char* A = "ShaperBox Pitch/Arp";
+                    add (A, "Minor Up", [semis] { return semis ({ 0, 3, 7, 12, 0, 3, 7, 12 }); });
+                    add (A, "Minor Down", [semis] { return semis ({ 12, 7, 3, 0, 12, 7, 3, 0 }); });
+                    add (A, "Minor Up-Down", [semis] { return semis ({ 0, 3, 7, 12, 15, 12, 7, 3 }); });
+                    add (A, "Major Up", [semis] { return semis ({ 0, 4, 7, 12, 0, 4, 7, 12 }); });
+                    add (A, "Major Up-Down", [semis] { return semis ({ 0, 4, 7, 12, 16, 12, 7, 4 }); });
+                    add (A, "Sus4", [semis] { return semis ({ 0, 5, 7, 12, 7, 5, 0, -5 }); });
+                    add (A, "Minor 7th", [semis] { return semis ({ 0, 3, 7, 10, 12, 10, 7, 3 }); });
+                    add (A, "Octaves x3", [semis] { return semis ({ -12, 0, 12, -12, 0, 12, -12, 0, 12, -12, 0, 12 }); });
+                    add (A, "Pentatonic Run", [semis] { return semis ({ 0, 3, 5, 7, 10, 12, 15, 17, 19, 17, 15, 12, 10, 7, 5, 3 }); });
+
+                    const char* Ge = "ShaperBox Pitch/Gentle";
+                    add (Ge, "Gentle Vibrato", [S, pi] { return sampled ([S, pi] (float x) { return S (0.25f * std::sin (12.0f * pi * x)); }, 96); });
+                    add (Ge, "Slow Wobble", [S, pi] { return sampled ([S, pi] (float x) { return S (1.0f * std::sin (2.0f * pi * x)); }); });
+                    add (Ge, "Drift", [S] { return Points { { 0, S (0), 0.3f }, { .4f, S (0.6f), -0.3f }, { .7f, S (-0.4f), 0.3f }, { 1, S (0), 0 } }; });
+                    add (Ge, "Tape Wow", [S, pi] { return sampled ([S, pi] (float x) { return S (0.4f * std::sin (2.0f * pi * x) + 0.15f * std::sin (14.0f * pi * x)); }, 96); });
+                    add (Ge, "Soft Scoop", [S] { return Points { { 0, S (-1), -0.5f }, { .2f, S (0), 0 }, { 1, S (0), 0 } }; });
+                    add (Ge, "Lazy Fifth Glide", [S] { return Points { { 0, S (0), 0 }, { .5f, S (0), 0.2f }, { .9f, S (7), 0 }, { 1, S (7), 0 } }; });
+
+                    const char* X = "ShaperBox Pitch/Extreme";
+                    add (X, "Flat", [S] { return flat (S (0)); });
+                    add (X, "Fall Off", [S] { return Points { { 0, S (0), 0.2f }, { .55f, S (3), 0.6f }, { 1, S (-12), 0 } }; });
+                    add (X, "Saw Zigzag", [saws] { return saws (6, -2, 8, 0.0f, false); });
+                    add (X, "Saw Rush", [saws] { return saws (6, 6, -6, 0.0f, false); });
+                    add (X, "Accelerating Saws", [saws] { return saws (14, -4, 12, 0.3f, true); });
+                    add (X, "Buzz Saws", [saws] { return saws (16, -12, 12, 0.0f, false); });
+                    add (X, "Random Spikes", [S] {
+                        auto& r = Random::getSystemRandom(); Points p;
+                        for (int i = 0; i <= 24; ++i) p.push_back ({ i / 24.0f, S ((r.nextFloat() * 2 - 1) * 12.0f), 0 });
+                        normalise (p); return p; });
+                    add (X, "Spike Climb", [S] {
+                        auto& r = Random::getSystemRandom(); Points p;
+                        for (int i = 0; i <= 24; ++i) { const float base = -10.0f + 20.0f * i / 24.0f;
+                            p.push_back ({ i / 24.0f, S (base + (i % 2 ? 1 : -1) * (2.0f + r.nextFloat() * 5.0f)), 0 }); }
+                        normalise (p); return p; });
+                    add (X, "Glitch Burst", [S] {
+                        auto& r = Random::getSystemRandom(); std::vector<float> v;
+                        for (int i = 0; i < 32; ++i) v.push_back (i < 20 ? S ((float) (r.nextInt (5) - 2) * 12.0f)
+                                                                         : S (24.0f - 36.0f * (float) (i - 20) / 11.0f + (float) (r.nextInt (3) - 1) * 5.0f));
+                        return steps (v); });
+                }
                 return s;
             }();
             return t;

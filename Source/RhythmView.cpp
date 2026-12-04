@@ -587,16 +587,31 @@ void RhythmView::timerCallback()
 
 void RhythmView::showShapesMenu()
 {
+    // groups may be nested with "/", e.g. "ShaperBox Pitch/Extreme"
     PopupMenu menu;
     std::map<String, PopupMenu> groups;
     StringArray order;
+    std::map<String, StringArray> childOrder;
     const auto& list = R::shapes();
     for (int i = 0; i < (int) list.size(); ++i)
     {
-        if (! order.contains (list[(size_t) i].group)) order.add (list[(size_t) i].group);
-        groups[list[(size_t) i].group].addItem (i + 1, list[(size_t) i].name);
+        const auto& g = list[(size_t) i].group;
+        const auto top = g.upToFirstOccurrenceOf ("/", false, false);
+        if (! order.contains (top)) order.add (top);
+        if (g.contains ("/") && ! childOrder[top].contains (g)) childOrder[top].add (g);
+        groups[g].addItem (i + 1, list[(size_t) i].name);
     }
-    for (auto& gname : order) menu.addSubMenu (gname, groups[gname]);
+    for (auto& top : order)
+    {
+        if (childOrder.count (top) > 0)
+        {
+            PopupMenu sub;
+            for (auto& g : childOrder[top]) sub.addSubMenu (g.fromFirstOccurrenceOf ("/", false, false), groups[g]);
+            menu.addSubMenu (top, sub);
+        }
+        else
+            menu.addSubMenu (top, groups[top]);
+    }
     menu.showMenuAsync (PopupMenu::Options().withTargetComponent (shapesButton), [this] (int r)
     {
         if (r <= 0) return;
