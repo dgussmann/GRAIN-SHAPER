@@ -441,6 +441,8 @@ RhythmView::RhythmView (GrainShaperProcessor& p) : proc (p), curve (p)
     setupLabel (swingLabel, "SWING");
     setupLabel (modeLabel, "MODE");
     setupLabel (hzLabel, "HZ");
+    setupLabel (declickLabel, "DE-CLICK");
+    declickSlider.setTooltip ("Shortest volume / pan change a rhythm lane can make. Higher = softer gate edges, lower = snappier (may click)");
     setupLabel (slopeLabel, "SLOPE");
     slopeBox.addItemList (R::slopeNames(), 1);
     slopeBox.setTooltip ("HALion-style slope: turn hard steps into ramps on rising edges, falling edges or all edges");
@@ -456,7 +458,7 @@ RhythmView::RhythmView (GrainShaperProcessor& p) : proc (p), curve (p)
     gridBox.setTooltip ("Snap grid for points and the Draw tool");
     modeBox.setTooltip ("Sync: follows Ableton's transport. Retrigger: restarts with each new note");
 
-    for (auto* s : { &depthSlider, &smoothSlider, &swingSlider, &hzSlider, &slopeAmtSlider })
+    for (auto* s : { &depthSlider, &smoothSlider, &swingSlider, &hzSlider, &slopeAmtSlider, &declickSlider })
     {
         s->setSliderStyle (Slider::LinearBar);
         s->setColour (Slider::trackColourId, Pal::accent.withAlpha (0.45f));
@@ -487,6 +489,7 @@ RhythmView::RhythmView (GrainShaperProcessor& p) : proc (p), curve (p)
 
     modeAtt  = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::rhythmMode, modeBox);
     swingAtt = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, PID::swing, swingSlider);
+    declickAtt = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, PID::declick, declickSlider);
     snapAtt  = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::pitchSnap, snapToggle);
     snapToggle.onClick = [this] { curve.repaint(); };
 
@@ -730,6 +733,10 @@ void RhythmView::resized()
     left.removeFromTop (10);
     swingLabel.setBounds (left.removeFromTop (16).withTrimmedLeft (4));
     swingSlider.setBounds (left.removeFromTop (24).reduced (4, 0));
+    left.removeFromTop (10);
+    declickLabel.setJustificationType (Justification::centredLeft);
+    declickLabel.setBounds (left.removeFromTop (16).withTrimmedLeft (4));
+    declickSlider.setBounds (left.removeFromTop (24).reduced (4, 0));
     left.removeFromTop (14);
     pointTool.setBounds (left.removeFromTop (26).reduced (4, 0));
     left.removeFromTop (6);

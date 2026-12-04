@@ -180,7 +180,9 @@ namespace gsui
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> hzAtt, slopeAmtAtt;
         juce::ToggleButton onToggle { "On" };
         juce::ComboBox rateBox, gridBox, modeBox;
-        juce::Slider depthSlider, smoothSlider, swingSlider;
+        juce::Slider depthSlider, smoothSlider, swingSlider, declickSlider;
+        juce::Label declickLabel;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> declickAtt;
         juce::Label rateLabel, gridLabel, depthLabel, smoothLabel, swingLabel, modeLabel;
         juce::TextButton pointTool { "Point" }, drawTool { "Draw" }, shapesButton { "Shapes" },
                          clearButton { "Clear" }, presetsButton { "Presets" }, saveButton { "Save" };
@@ -220,7 +222,13 @@ private:
     juce::TextButton presetButton { "Init" }, savePresetButton { "Save Preset" };
     juce::ComboBox modeBox;
     juce::ToggleButton loopToggle { "Loop" };
-    juce::ComboBox scrubBox;
+    juce::ComboBox scrubBox, qualityBox;
+    juce::Slider xfadeSlider;
+    juce::ToggleButton snapToggle { "Zero Snap" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> qualityAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> xfadeAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> snapAttachment;
+    int lastModeIndex = -1;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> scrubAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttachment;

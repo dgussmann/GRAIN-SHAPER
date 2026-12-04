@@ -502,6 +502,172 @@ int main (int argc, char** argv)
         check (std::abs (keep - 440.0) < 25.0, "Keep Pitch: the same Position lane leaves the pitch at 440 Hz (" + String (keep, 1) + " Hz)");
     }
 
+    // ---------------- playback quality and click-free behaviour ----------------
+    {
+        auto sp0 = p; sp0.mode = gs::EngineMode::Sampler; sp0.volumeDb = 0; sp0.attack = 0.001f; sp0.panSpread = 0; sp0.position = 0.25f;
+        auto noise = std::make_shared<gs::SampleData>();
+        noise->sampleRate = 48000.0; noise->name = "noise"; noise->audio.setSize (2, 96000);
+        Random rnd (42);
+        for (int i = 0; i < 96000; ++i) { const float x = rnd.nextFloat() * 1.6f - 0.8f; noise->audio.setSample (0, i, x); noise->audio.setSample (1, i, x); }
+        noise->computePeaks();
+
+        // 20. null test: at the original pitch with matching rates, playback is the source, sample for sample
+        for (int q = 0; q < 3; ++q)
+        {
+            auto sp = sp0; sp.quality = (gs::Quality) q;
+            auto r = render (noise, sp, 60, 0.5);
+            const int startFrame = (int) std::round (0.25 * (96000 - 1));
+            float maxErr = 0;
+            for (int i = 200; i < 20000; ++i) maxErr = jmax (maxErr, std::abs (r.audio.getSample (0, i) - noise->audio.getSample (0, startFrame + i)));
+            check (maxErr < 1.0e-5f, "null test (" + gs::qualityNames()[q] + "): original pitch plays the exact source samples (max error " + String (maxErr, 8) + ")");
+        }
+
+        // 21. 44.1 kHz sample in a 48 kHz project: converted once at load, flat to 18 kHz
+        {
+            bool ok = true; String report;
+            for (double f : { 1000.0, 5000.0, 10000.0, 15000.0, 18000.0 })
+            {
+                auto src = makeSine (f, 44100.0, 1.0);
+                auto conv = std::make_shared<gs::SampleData>();
+                conv->audio = gs::resampleBuffer (src->audio, 44100.0, 48000.0);
+                conv->sampleRate = 48000.0;
+                auto sp = sp0; sp.position = 0.0f;
+                auto r = render (conv, sp, 60, 0.6);
+                const float db = Decibels::gainToDecibels (r.audio.getRMSLevel (0, 4800, 19200) / (0.8f / std::sqrt (2.0f)));
+                report << String (roundToInt (f / 1000)) << "k " << String (db, 2) << "  ";
+                ok = ok && std::abs (db) < 0.1f;
+            }
+            check (ok, "44.1 kHz sample in a 48 kHz project: within 0.1 dB up to 18 kHz (" + report.trim() + ")");
+        }
+
+        // 22. interpolation noise, 5 kHz tone played an octave down
+        auto residualDb = [] (const AudioBuffer<float>& b, double f)
+        {
+            const float* d = b.getReadPointer (0);
+            double ss = 0, cc = 0, sx = 0, cx = 0;
+            for (int i = 9600; i < 38400; ++i) { const double ph = MathConstants<double>::twoPi * f * i / 48000.0;
+                ss += std::sin (ph) * std::sin (ph); cc += std::cos (ph) * std::cos (ph); sx += std::sin (ph) * d[i]; cx += std::cos (ph) * d[i]; }
+            const double a = sx / ss, c = cx / cc; double res = 0, tot = 0;
+            for (int i = 9600; i < 38400; ++i) { const double ph = MathConstants<double>::twoPi * f * i / 48000.0;
+                const double e = d[i] - (a * std::sin (ph) + c * std::cos (ph)); res += e * e; tot += (double) d[i] * d[i]; }
+            return 10.0 * std::log10 (res / tot);
+        };
+        double noiseDb[3];
+        for (int q = 0; q < 3; ++q)
+        {
+            auto sp = sp0; sp.quality = (gs::Quality) q; sp.position = 0.0f;
+            noiseDb[q] = residualDb (render (makeSine (5000.0, 48000.0, 2.0), sp, 48, 1.0).audio, 2500.0);
+        }
+        check (noiseDb[1] < -60.0 && noiseDb[2] < -90.0 && noiseDb[1] < noiseDb[0] - 20.0,
+               "interpolation noise an octave down: Normal " + String (noiseDb[0], 1) + " dB, High " + String (noiseDb[1], 1)
+               + " dB, Best " + String (noiseDb[2], 1) + " dB");
+
+        // 23. aliasing: an 18 kHz tone pitched up an octave (36 kHz) must disappear in Best, not fold back
+        {
+            auto sp = sp0; sp.position = 0.0f;
+            sp.quality = gs::Quality::Best;
+            const float best = render (makeSine (18000.0, 48000.0, 2.0), sp, 72, 1.0).audio.getRMSLevel (0, 9600, 28800);
+            sp.quality = gs::Quality::Normal;
+            const float normal = render (makeSine (18000.0, 48000.0, 2.0), sp, 72, 1.0).audio.getRMSLevel (0, 9600, 28800);
+            const float ref = 0.8f / std::sqrt (2.0f);
+            check (Decibels::gainToDecibels (best / ref) < -60.0f,
+                   "Best removes aliasing: 18 kHz up an octave is " + String (Decibels::gainToDecibels (best / ref), 1)
+                   + " dB (Normal folds back at " + String (Decibels::gainToDecibels (normal / ref), 1) + " dB)");
+        }
+
+        auto maxStepIn = [] (const AudioBuffer<float>& b, int from, int to)
+        {
+            float m = 0;
+            for (int i = jmax (1, from); i < jmin (b.getNumSamples(), to); ++i)
+                m = jmax (m, std::abs (b.getSample (0, i) - b.getSample (0, i - 1)), std::abs (b.getSample (1, i) - b.getSample (1, i - 1)));
+            return m;
+        };
+        auto low = makeSine (100.0, 48000.0, 2.0);
+        const float normalStep = 0.8f * (float) (MathConstants<double>::twoPi * 100.0 / 48000.0);
+
+        // 24. hard Volume gate: the edge takes about the De-click time, not a click
+        {
+            R::Modulator m; m.prepare (48000.0);
+            m.setTable (R::Volume, R::gate ({ 1, 1, 1, 1 }, 0.5f));
+            std::array<R::LaneRuntime, R::NumLanes> lanes;
+            lanes[R::Volume].on = true; lanes[R::Volume].cycleBeats = 4.0; lanes[R::Volume].gridSteps = 16; lanes[R::Volume].depth = 1.0f;
+            gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (low); e.noteOn (60, 1.0f);
+            AudioBuffer<float> out (2, 96000); out.clear();
+            const double bps = 120.0 / 60.0 / 48000.0;
+            for (int pos = 0; pos < 96000; pos += 32) e.render (out, pos, 32, sp0, m.compute (pos * bps, lanes, 0, true, 32));
+            int fall = 0; const float lvl = out.getMagnitude (0, 34000, 1000);
+            for (int i = 36000 - 64; i < 36000 + 2000; ++i) if (std::abs (out.getSample (0, i)) > lvl * 0.1f) fall = i - 36000;
+            check (fall / 48.0 >= 1.4 && fall / 48.0 <= 3.0, "Volume gate edge is de-clicked: falls to 10% in " + String (fall / 48.0, 2) + " ms");
+        }
+
+        // 25. same-note retrigger fades the old note out instead of cutting it
+        {
+            gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (low);
+            e.noteOn (60, 1.0f);
+            AudioBuffer<float> out (2, 9600); out.clear();
+            const gs::Modulation mod;
+            for (int pos = 0; pos < 4800 + 128; pos += 32) e.render (out, pos, 32, sp0, mod);
+            e.noteOn (60, 1.0f);
+            for (int pos = 4800 + 128; pos < 9600; pos += 32) e.render (out, pos, 32, sp0, mod);
+            const float step = maxStepIn (out, 4900, 5600);
+            check (step < normalStep * 3.0f, "retriggering a note is click-free (biggest step " + String (step / normalStep, 1) + "x a normal step)");
+        }
+
+        // 26. loop seam at an awkward point is crossfaded
+        {
+            auto sp = sp0; sp.position = 0.0f; sp.regionStart = 0.0f; sp.regionEnd = 0.0617f; sp.loop = true; // 123 ms, mid-cycle
+            auto r = render (low, sp, 60, 1.0);
+            const float step = maxStepIn (r.audio, 200, 48000);
+            check (step < normalStep * 3.0f, "loop seam is click-free (biggest step " + String (step / normalStep, 1) + "x a normal step)");
+        }
+
+        // 27. restarting a finished one-shot fades in
+        {
+            auto sp = sp0; sp.loop = false; sp.position = 0.3f; sp.regionEnd = 0.1f; sp.regionStart = 0.0f;
+            gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (low); e.noteOn (60, 1.0f);
+            AudioBuffer<float> out (2, 48000); out.clear();
+            gs::Modulation mod; mod.triggerMode = true;
+            std::vector<int> none, hit { 0 };
+            for (int pos = 0; pos < 48000; pos += 32) e.render (out, pos, 32, sp, mod, pos == 24000 ? &hit : &none);
+            const float step = maxStepIn (out, 100, 48000);
+            check (step < normalStep * 3.0f, "one-shot end and restart are click-free (biggest step " + String (step / normalStep, 1) + "x a normal step)");
+        }
+
+        // 28. zero snap starts playback at a zero crossing
+        {
+            auto sp = sp0; sp.position = 0.2531f; sp.zeroSnap = true; sp.attack = 0.001f;
+            gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (low); e.noteOn (60, 1.0f);
+            AudioBuffer<float> out (2, 64); out.clear();
+            const gs::Modulation mod;
+            e.render (out, 0, 64, sp, mod);
+            const float startFrame = (float) (e.getPlayhead() * 96000.0f) - 64.0f; // where it began
+            const float v0 = std::abs (low->audio.getSample (0, jlimit (0, 95999, (int) std::round (startFrame))));
+            check (v0 < 0.02f, "Zero Snap starts on a zero crossing (sample value " + String (v0, 4) + ")");
+        }
+
+        // 29. a stepped Filter lane doesn't zipper
+        {
+            auto sp = sp0; sp.position = 0.0f; sp.filter = gs::FilterType::LowPass; sp.cutoff = 8000.0f; sp.resonance = 0.6f;
+            R::Modulator m; m.prepare (48000.0);
+            m.setTable (R::Filter, R::steps ({ 1.0f, 0.0f, 1.0f, 0.2f, 0.9f, 0.1f, 1.0f, 0.0f }));
+            std::array<R::LaneRuntime, R::NumLanes> lanes;
+            lanes[R::Filter].on = true; lanes[R::Filter].cycleBeats = 2.0; lanes[R::Filter].gridSteps = 8; lanes[R::Filter].depth = 6.0f;
+            gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (low); e.noteOn (60, 1.0f);
+            AudioBuffer<float> out (2, 96000); out.clear();
+            const double bps = 120.0 / 60.0 / 48000.0;
+            for (int pos = 0; pos < 96000; pos += 32) e.render (out, pos, 32, sp, m.compute (pos * bps, lanes, 0, true, 32));
+            // compare each step with the local level: a click is a step far bigger than the waveform at that moment allows
+            float worst = 0;
+            const float perSample = (float) (MathConstants<double>::twoPi * 100.0 / 48000.0);
+            for (int i = 2000; i < 96000; i += 240)
+            {
+                const float lvl = jmax (1.0e-3f, out.getMagnitude (0, jmax (0, i - 480), 960));
+                worst = jmax (worst, maxStepIn (out, i, i + 240) / (lvl * perSample));
+            }
+            check (worst < 3.0f, "stepped Filter lane is smooth (biggest step " + String (worst, 1) + "x what the signal level allows)");
+        }
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

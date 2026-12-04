@@ -10,6 +10,10 @@ namespace PID
     inline constexpr const char* engineMode  = "engineMode";
     inline constexpr const char* loop        = "loop";
     inline constexpr const char* scrubMode   = "scrubMode";
+    inline constexpr const char* quality     = "quality";
+    inline constexpr const char* declick     = "declick";
+    inline constexpr const char* loopXfade   = "loopXfade";
+    inline constexpr const char* zeroSnap    = "zeroSnap";
     inline constexpr const char* position    = "position";
     inline constexpr const char* scanMode    = "scanMode";
     inline constexpr const char* scanSpeed   = "scanSpeed";
@@ -114,6 +118,10 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void setSampleInternal (gs::SamplePtr s);
+    /** The sample converted once to the project's rate (high-quality offline), so playback at the
+        original pitch is a straight copy of the source. */
+    static gs::SamplePtr makeEngineSample (const gs::SamplePtr& s, double rate);
+    std::atomic<double> preparedRate { 0.0 };
     std::unique_ptr<juce::XmlElement> createStateXml();
     bool applyStateXml (const juce::XmlElement& xml);
     juce::String presetName { "Init" };

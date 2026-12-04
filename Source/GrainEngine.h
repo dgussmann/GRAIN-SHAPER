@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
 #include "SampleData.h"
+#include "Interp.h"
 #include <array>
 #include <atomic>
 #include <random>
@@ -47,6 +48,10 @@ namespace gs
         FilterType filter = FilterType::Off;
         float cutoff = 8000.0f, resonance = 0.2f;
         float volumeDb = -6.0f;
+        Quality quality = Quality::High;
+        float declickMs = 2.0f;       // shortest volume / pan / filter change (rhythm lanes)
+        float loopXfadeMs = 10.0f;    // Sampler mode loop crossfade
+        bool zeroSnap = false;        // Sampler mode: snap start and loop points to zero crossings
     };
 
     /** Modulation from the rhythm lanes (checkpoint 2+). Neutral values = no change. */
@@ -69,6 +74,8 @@ namespace gs
     public:
         static constexpr int kMaxVoices = 16;
         static constexpr int kMaxGrainsPerVoice = 96;
+        static constexpr int kGhostSlots = 8;            // voices fading out after a retrigger / steal
+        static constexpr int kTotalSlots = kMaxVoices + kGhostSlots;
 
         GrainEngine();
 
@@ -98,6 +105,7 @@ namespace gs
             double pos = 0.0, inc = 1.0;   // read position in sample frames, step per output sample
             int length = 0, age = 0;
             float gainL = 0.0f, gainR = 0.0f;
+            int cut = 0;                   // sinc cutoff table (Best quality, pitched-up grains)
         };
 
         struct Voice
@@ -115,7 +123,11 @@ namespace gs
             // --- Sampler mode
             double playA = -1.0, playB = 0.0;  // read positions (file frames, before the Position-lane offset)
             double fadeA = 0.0, fadeB = 0.0;   // old read positions while crossfading after a jump
-            int fadeLeft = 0;
+            int fadeLeft = 0, fadeLen = 1;
+            bool fadeOldSilent = false;
+            float panSm = 0.0f;
+            bool panInit = false;
+            int ghostLeft = 0, ghostLen = 0;   // > 0: fading out after being retriggered or stolen
             double lastOffset = 0.0;
             int sinceJump = 0;                 // output samples since the last Position jump (Keep Pitch)
             float noteSemis = 0.0f;            // random pitch picked once per note
@@ -125,12 +137,15 @@ namespace gs
         };
 
         void renderSamplerVoice (Voice&, const GrainParams&, const Modulation&, const std::vector<int>*, int numSamples, double lo, double hi);
+        void ghostify (Voice& v);
+        float ghostGain (Voice& v) noexcept;
+        double snapToZero (double frame, double range) const noexcept;
         void startGrain (Voice& v, const GrainParams& p, const Modulation& mod, double regionLo, double regionHi);
         float windowAt (float phase, WindowType w) const noexcept;
 
         SamplePtr sample;
         double hostRate = 44100.0;
-        std::array<Voice, kMaxVoices> voices;
+        std::array<Voice, kTotalSlots> voices;
         juce::uint32 noteCounter = 0;
         std::mt19937 rng { 1234567u };
         std::uniform_real_distribution<float> uni { 0.0f, 1.0f };
@@ -138,6 +153,9 @@ namespace gs
         juce::dsp::StateVariableTPTFilter<float> filter;
         FilterType lastFilter = FilterType::Off;
         float lastGain = -1.0f;
+        float volSm = -1.0f;          // smoothed Volume-lane gain
+        float cutoffLogSm = -100.0f;  // smoothed filter cutoff (log2 Hz)
+        float lastCutoffSet = -100.0f;
         juce::AudioBuffer<float> scratch;
 
         // display

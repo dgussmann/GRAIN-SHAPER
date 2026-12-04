@@ -17,7 +17,7 @@ FetchContent_Declare(JUCE
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
-set(GS_CORE_SOURCES Source/SampleData.cpp Source/GrainEngine.cpp Source/Rhythm.cpp)
+set(GS_CORE_SOURCES Source/SampleData.cpp Source/GrainEngine.cpp Source/Rhythm.cpp Source/Interp.cpp)
 
 juce_add_plugin(GrainShaper
     PRODUCT_NAME "Grain Shaper"

@@ -329,6 +329,23 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
     scrubBox.setTooltip ("Sampler mode - how the Position rhythm lane moves playback. Tape Scrub: smooth moves bend speed and pitch like tape. "
                          "Keep Pitch: moves become small jumps, pitch never changes. Jump & Blend: every move is a crossfaded jump");
     addAndMakeVisible (scrubBox);
+    qualityBox.addItemList (gs::qualityNames(), 1);
+    qualityBox.setTooltip ("Playback quality when the sample is pitched. Normal: lowest CPU. High: clean, low CPU (default). "
+                           "Best: band-limited, no aliasing even when pitched far up");
+    addAndMakeVisible (qualityBox);
+    qualityAttachment = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::quality, qualityBox);
+    xfadeSlider.setSliderStyle (Slider::LinearBar);
+    xfadeSlider.setColour (Slider::trackColourId, Pal::accent.withAlpha (0.45f));
+    xfadeSlider.setColour (Slider::backgroundColourId, Pal::panelHi);
+    xfadeSlider.setColour (Slider::textBoxOutlineColourId, Pal::outline);
+    xfadeSlider.setColour (Slider::textBoxTextColourId, Pal::text);
+    xfadeSlider.setTooltip ("Sampler mode: loop crossfade length - longer smooths loop points in any material");
+    xfadeSlider.setTextValueSuffix ("");
+    addAndMakeVisible (xfadeSlider);
+    xfadeAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, PID::loopXfade, xfadeSlider);
+    snapToggle.setTooltip ("Sampler mode: move the start and loop points to the nearest zero crossing of both channels");
+    addAndMakeVisible (snapToggle);
+    snapAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::zeroSnap, snapToggle);
     scrubAttachment = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::scrubMode, scrubBox);
     modeAttachment = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::engineMode, modeBox);
     loopAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::loop, loopToggle);
@@ -419,6 +436,22 @@ void GrainShaperEditor::updateModeControls()
     const bool sampler = modeBox.getSelectedItemIndex() == 1;
     loopToggle.setVisible (sampler);
     scrubBox.setVisible (sampler);
+    xfadeSlider.setVisible (sampler);
+    snapToggle.setVisible (sampler);
+    // switching to Sampler by hand: if the level and attack are still at their defaults,
+    // make playback transparent (0 dB, 1 ms attack keeps transients)
+    const int idx = modeBox.getSelectedItemIndex();
+    if (lastModeIndex >= 0 && idx == 1 && lastModeIndex != 1)
+    {
+        const float vol = proc.apvts.getRawParameterValue (PID::volume)->load();
+        const float att = proc.apvts.getRawParameterValue (PID::attack)->load();
+        if (std::abs (vol + 6.0f) < 0.01f && std::abs (att - 0.01f) < 0.0001f)
+        {
+            proc.setParam (PID::volume, 0.0f);
+            proc.setParam (PID::attack, 0.001f);
+        }
+    }
+    lastModeIndex = idx;
     // grain-only controls do nothing in Sampler mode
     for (auto* id : { PID::scanMode, PID::scanSpeed, PID::spray, PID::size, PID::density, PID::window })
         if (auto* c = byId[id]) { c->setEnabled (! sampler); c->setAlpha (sampler ? 0.3f : 1.0f); }
@@ -556,20 +589,24 @@ void GrainShaperEditor::resized()
 {
     auto area = getLocalBounds();
     auto header = area.removeFromTop (46).reduced (16, 9);
-    header.removeFromLeft (190);
-    loadButton.setBounds (header.removeFromLeft (110));
-    header.removeFromLeft (10);
-    modeBox.setBounds (header.removeFromLeft (104));
-    header.removeFromLeft (6);
-    loopToggle.setBounds (header.removeFromLeft (62));
-    scrubBox.setBounds (header.removeFromLeft (124));
+    header.removeFromLeft (180);
+    loadButton.setBounds (header.removeFromLeft (100));
     header.removeFromLeft (8);
-    savePresetButton.setBounds (header.removeFromRight (104));
+    modeBox.setBounds (header.removeFromLeft (96));
+    header.removeFromLeft (6);
+    qualityBox.setBounds (header.removeFromLeft (84));
+    header.removeFromLeft (10);
+    savePresetButton.setBounds (header.removeFromRight (100));
     header.removeFromRight (6);
-    presetButton.setBounds (header.removeFromRight (200));
+    presetButton.setBounds (header.removeFromRight (150));
     header.removeFromRight (10);
-
-    sampleLabel.setBounds (header);
+    // Sampler-only controls
+    loopToggle.setBounds (header.removeFromLeft (60));
+    scrubBox.setBounds (header.removeFromLeft (112));
+    header.removeFromLeft (6);
+    xfadeSlider.setBounds (header.removeFromLeft (78).reduced (0, 2));
+    header.removeFromLeft (6);
+    snapToggle.setBounds (header.removeFromLeft (112));
 
     area.reduce (12, 0);
     keyboard.setBounds (area.removeFromBottom (70).reduced (0, 6));
@@ -577,6 +614,9 @@ void GrainShaperEditor::resized()
 
     waveform.setBounds (area.removeFromTop (160));
     statusLabel.setBounds (waveform.getBounds().reduced (14, 6).removeFromTop (18).removeFromRight (420));
+    sampleLabel.setBounds (waveform.getBounds().reduced (12, 4).removeFromTop (18).removeFromLeft (420));
+    sampleLabel.setFont (FontOptions (12.5f));
+    sampleLabel.setColour (Label::textColourId, Pal::text.withAlpha (0.8f));
     area.removeFromTop (8);
 
     sectionRects.clear();

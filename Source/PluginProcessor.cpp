@@ -37,6 +37,12 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::engineMode, 1 }, "Mode", gs::engineModeNames(), 0));
     add (std::make_unique<AudioParameterBool> (ParameterID { PID::loop, 1 }, "Loop", true));
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::scrubMode, 1 }, "Sampler Position Mode", gs::scrubModeNames(), 0));
+    add (std::make_unique<AudioParameterChoice> (ParameterID { PID::quality, 1 }, "Quality", gs::qualityNames(), 1));
+    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::declick, 1 }, "De-click", skewed (0.3f, 20.0f, 3.0f), 2.0f,
+                                                fmt ([] (float v) { return String (v, v < 10 ? 1 : 0) + " ms"; })));
+    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::loopXfade, 1 }, "Loop Crossfade", skewed (1.0f, 100.0f, 15.0f), 10.0f,
+                                                fmt ([] (float v) { return String (roundToInt (v)) + " ms"; })));
+    add (std::make_unique<AudioParameterBool> (ParameterID { PID::zeroSnap, 1 }, "Zero Snap", false));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::position, 1 }, "Position", NormalisableRange<float> (0, 1), 0.25f, pct));
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::scanMode, 1 }, "Scan", gs::scanModeNames(), 0));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::scanSpeed, 1 }, "Scan Speed", skewed (0.01f, 4.0f, 0.5f), 0.25f,
@@ -105,6 +111,17 @@ void GrainShaperProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
 {
     engine.prepare (sampleRate, samplesPerBlock);
     modulator.prepare (sampleRate);
+    if (std::abs (preparedRate.load() - sampleRate) > 0.01)
+    {
+        preparedRate.store (sampleRate);
+        if (auto s = getSample())
+        {
+            auto converted = makeEngineSample (s, sampleRate);
+            const SpinLock::ScopedLockType lock (sampleLock);
+            pendingSample = converted;
+            samplePending = true;
+        }
+    }
     keyboardState.reset();
 }
 
@@ -115,6 +132,10 @@ gs::GrainParams GrainShaperProcessor::currentParams() const
     p.mode        = (gs::EngineMode) (int) v (PID::engineMode);
     p.loop        = v (PID::loop) > 0.5f;
     p.scrub       = (gs::ScrubMode) (int) v (PID::scrubMode);
+    p.quality     = (gs::Quality) (int) v (PID::quality);
+    p.declickMs   = v (PID::declick);
+    p.loopXfadeMs = v (PID::loopXfade);
+    p.zeroSnap    = v (PID::zeroSnap) > 0.5f;
     p.position    = v (PID::position);
     p.scanMode    = (gs::ScanMode) (int) v (PID::scanMode);
     p.scanSpeed   = v (PID::scanSpeed);
@@ -256,11 +277,24 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
 }
 
 //==============================================================================
+gs::SamplePtr GrainShaperProcessor::makeEngineSample (const gs::SamplePtr& s, double rate)
+{
+    if (s == nullptr || rate <= 0.0 || std::abs (s->sampleRate - rate) < 0.01)
+        return s;
+    auto c = std::make_shared<gs::SampleData>();
+    c->audio = gs::resampleBuffer (s->audio, s->sampleRate, rate);
+    c->sampleRate = rate;
+    c->name = s->name;
+    c->sourceFile = s->sourceFile;
+    return c;
+}
+
 void GrainShaperProcessor::setSampleInternal (gs::SamplePtr s)
 {
+    auto converted = makeEngineSample (s, preparedRate.load());
     {
         const SpinLock::ScopedLockType lock (sampleLock);
-        pendingSample = s;
+        pendingSample = converted;
         samplePending = true;
         uiSample = s;
     }
