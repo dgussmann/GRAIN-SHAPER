@@ -1,0 +1,16 @@
+GRAIN SHAPER - INSTALL
+
+Quit Ableton first (Cmd+Q). Then open Terminal and paste this one line
+(change the path if the folder isn't in Downloads):
+
+  xattr -dr com.apple.quarantine ~/Downloads/"Grain Shaper" && ~/Downloads/"Grain Shaper"/Install.command
+
+That copies:
+  Grain Shaper.vst3       -> ~/Library/Audio/Plug-Ins/VST3
+  Grain Shaper.component  -> ~/Library/Audio/Plug-Ins/Components   (Audio Unit)
+  Grain Shaper.app        -> ~/Applications                        (standalone)
+
+Reopen Ableton. It shows up under Plug-Ins > VST3 > dgussmann > Grain Shaper (an instrument).
+
+Why the extra step? The plugin isn't signed with a paid Apple developer certificate, so macOS
+blocks anything downloaded from the internet until the "quarantine" flag is removed.

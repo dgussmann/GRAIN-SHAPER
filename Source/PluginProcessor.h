@@ -1,0 +1,85 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "GrainEngine.h"
+
+namespace PID
+{
+    inline constexpr const char* position    = "position";
+    inline constexpr const char* scanMode    = "scanMode";
+    inline constexpr const char* scanSpeed   = "scanSpeed";
+    inline constexpr const char* spray       = "spray";
+    inline constexpr const char* size        = "size";
+    inline constexpr const char* density     = "density";
+    inline constexpr const char* pitch       = "pitch";
+    inline constexpr const char* fine        = "fine";
+    inline constexpr const char* pitchRandom = "pitchRandom";
+    inline constexpr const char* keyTrack    = "keyTrack";
+    inline constexpr const char* window      = "window";
+    inline constexpr const char* reverse     = "reverse";
+    inline constexpr const char* panSpread   = "panSpread";
+    inline constexpr const char* width       = "width";
+    inline constexpr const char* regionStart = "regionStart";
+    inline constexpr const char* regionEnd   = "regionEnd";
+    inline constexpr const char* attack      = "attack";
+    inline constexpr const char* decay       = "decay";
+    inline constexpr const char* sustain     = "sustain";
+    inline constexpr const char* release     = "release";
+    inline constexpr const char* filterType  = "filterType";
+    inline constexpr const char* cutoff      = "cutoff";
+    inline constexpr const char* resonance   = "resonance";
+    inline constexpr const char* volume      = "volume";
+}
+
+class GrainShaperProcessor : public juce::AudioProcessor,
+                             public juce::ChangeBroadcaster
+{
+public:
+    GrainShaperProcessor();
+    ~GrainShaperProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    using AudioProcessor::processBlock;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    /** Load a sample (message thread). The audio thread picks it up at the next block. */
+    juce::Result loadSampleFile (const juce::File& file);
+    gs::SamplePtr getSample() const;
+
+    const gs::GrainEngine& getEngine() const noexcept { return engine; }
+    gs::GrainParams currentParams() const;
+
+    juce::AudioProcessorValueTreeState apvts;
+    juce::MidiKeyboardState keyboardState;
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    void setSampleInternal (gs::SamplePtr s);
+
+    gs::GrainEngine engine;
+
+    // sample hand-off (message thread -> audio thread)
+    juce::SpinLock sampleLock;
+    gs::SamplePtr pendingSample, uiSample;
+    bool samplePending = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GrainShaperProcessor)
+};

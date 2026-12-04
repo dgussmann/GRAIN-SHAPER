@@ -1,0 +1,545 @@
+#include "PluginEditor.h"
+
+using namespace juce;
+using namespace gsui;
+
+//==============================================================================
+GsLookAndFeel::GsLookAndFeel()
+{
+    setColour (ResizableWindow::backgroundColourId, Pal::bg);
+    setColour (Slider::textBoxTextColourId, Pal::text);
+    setColour (Label::textColourId, Pal::text);
+    setColour (ComboBox::backgroundColourId, Pal::panelHi);
+    setColour (ComboBox::textColourId, Pal::text);
+    setColour (ComboBox::outlineColourId, Pal::outline);
+    setColour (ComboBox::arrowColourId, Pal::accent);
+    setColour (PopupMenu::backgroundColourId, Pal::panel);
+    setColour (PopupMenu::textColourId, Pal::text);
+    setColour (PopupMenu::highlightedBackgroundColourId, Pal::accent.withAlpha (0.35f));
+    setColour (TextButton::buttonColourId, Pal::panelHi);
+    setColour (TextButton::textColourOffId, Pal::text);
+    setColour (ToggleButton::textColourId, Pal::text);
+    setColour (ToggleButton::tickColourId, Pal::accent);
+    setColour (ToggleButton::tickDisabledColourId, Pal::dim);
+    setColour (MidiKeyboardComponent::keyDownOverlayColourId, Pal::accent.withAlpha (0.7f));
+    setColour (MidiKeyboardComponent::mouseOverKeyOverlayColourId, Pal::accent.withAlpha (0.3f));
+}
+
+void GsLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos,
+                                    float start, float end, Slider&)
+{
+    auto r = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (4.0f);
+    const float size = jmin (r.getWidth(), r.getHeight());
+    r = r.withSizeKeepingCentre (size, size);
+    const auto c = r.getCentre();
+    const float radius = size * 0.5f;
+    const float angle = start + pos * (end - start);
+
+    Path track;
+    track.addCentredArc (c.x, c.y, radius - 3, radius - 3, 0, start, end, true);
+    g.setColour (Pal::outline);
+    g.strokePath (track, PathStrokeType (3.5f, PathStrokeType::curved, PathStrokeType::rounded));
+
+    Path value;
+    value.addCentredArc (c.x, c.y, radius - 3, radius - 3, 0, start, angle, true);
+    g.setColour (Pal::accent);
+    g.strokePath (value, PathStrokeType (3.5f, PathStrokeType::curved, PathStrokeType::rounded));
+
+    g.setColour (Pal::panelHi);
+    g.fillEllipse (r.reduced (8.0f));
+    g.setColour (Pal::text);
+    const Point<float> tip (c.x + std::sin (angle) * (radius - 11), c.y - std::cos (angle) * (radius - 11));
+    const Point<float> base (c.x + std::sin (angle) * (radius * 0.25f), c.y - std::cos (angle) * (radius * 0.25f));
+    g.drawLine ({ base, tip }, 2.2f);
+}
+
+void GsLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool over, bool down)
+{
+    auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (down ? Pal::accent.withAlpha (0.5f) : over ? Pal::panelHi.brighter (0.15f) : Pal::panelHi);
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (Pal::accent.withAlpha (0.7f));
+    g.drawRoundedRectangle (r, 5.0f, 1.0f);
+}
+
+void GsLookAndFeel::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox&)
+{
+    auto r = Rectangle<float> (0, 0, (float) w, (float) h).reduced (0.5f);
+    g.setColour (Pal::panelHi);
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (Pal::outline);
+    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+    Path arrow;
+    const float ax = (float) w - 14.0f, ay = (float) h * 0.5f;
+    arrow.addTriangle (ax - 4, ay - 2, ax + 4, ay - 2, ax, ay + 3);
+    g.setColour (Pal::accent);
+    g.fillPath (arrow);
+}
+
+//==============================================================================
+Knob::Knob (AudioProcessorValueTreeState& s, const String& id, const String& cap) : caption (cap)
+{
+    slider.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle (Slider::TextBoxBelow, false, 80, 16);
+    slider.setColour (Slider::textBoxOutlineColourId, Pal::bg.withAlpha (0.0f));
+    slider.setColour (Slider::textBoxBackgroundColourId, Pal::bg.withAlpha (0.0f));
+    addAndMakeVisible (slider);
+    attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
+}
+
+void Knob::resized() { slider.setBounds (getLocalBounds().withTrimmedTop (16)); }
+
+void Knob::paint (Graphics& g)
+{
+    g.setColour (Pal::dim);
+    g.setFont (FontOptions (11.5f, Font::bold));
+    g.drawText (caption.toUpperCase(), getLocalBounds().removeFromTop (16), Justification::centred);
+}
+
+Choice::Choice (AudioProcessorValueTreeState& s, const String& id, const String& cap) : caption (cap)
+{
+    if (auto* p = dynamic_cast<AudioParameterChoice*> (s.getParameter (id)))
+        box.addItemList (p->choices, 1);
+    addAndMakeVisible (box);
+    attachment = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (s, id, box);
+}
+
+void Choice::resized()
+{
+    auto r = getLocalBounds().withTrimmedTop (16);
+    box.setBounds (r.withSizeKeepingCentre (jmin (r.getWidth() - 6, 104), 24));
+}
+
+void Choice::paint (Graphics& g)
+{
+    g.setColour (Pal::dim);
+    g.setFont (FontOptions (11.5f, Font::bold));
+    g.drawText (caption.toUpperCase(), getLocalBounds().removeFromTop (16), Justification::centred);
+}
+
+//==============================================================================
+WaveformView::WaveformView (GrainShaperProcessor& p) : proc (p)
+{
+    dots.resize (256);
+    startTimerHz (30);
+}
+
+Rectangle<float> WaveformView::waveArea() const { return getLocalBounds().toFloat().reduced (10.0f, 8.0f); }
+float WaveformView::xToNorm (float x) const { auto a = waveArea(); return jlimit (0.0f, 1.0f, (x - a.getX()) / a.getWidth()); }
+float WaveformView::normToX (float n) const { auto a = waveArea(); return a.getX() + n * a.getWidth(); }
+
+void WaveformView::timerCallback()
+{
+    numDots = proc.getEngine().getGrainDots (dots.data(), (int) dots.size());
+    playhead = proc.getEngine().getPlayhead();
+    repaint();
+}
+
+void WaveformView::paint (Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat();
+    g.setColour (Pal::panel);
+    g.fillRoundedRectangle (bounds, 8.0f);
+    g.setColour (dragHover ? Pal::accent : Pal::outline);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 8.0f, dragHover ? 2.0f : 1.0f);
+
+    auto area = waveArea();
+    auto sample = proc.getSample();
+    if (sample == nullptr || sample->peaks.empty())
+    {
+        g.setColour (Pal::dim);
+        g.setFont (FontOptions (17.0f));
+        g.drawText ("Drag a sample here  (WAV, AIFF, FLAC, OGG, MP3)  or click Load Sample",
+                    area, Justification::centred);
+        return;
+    }
+
+    auto* a = proc.apvts.getRawParameterValue (PID::regionStart);
+    auto* b = proc.apvts.getRawParameterValue (PID::regionEnd);
+    float rs = a->load(), re = b->load();
+    if (re < rs) std::swap (rs, re);
+    const float pos = proc.apvts.getRawParameterValue (PID::position)->load();
+    const float spray = proc.apvts.getRawParameterValue (PID::spray)->load();
+
+    // dim outside region
+    const float x0 = normToX (rs), x1 = normToX (re);
+
+    // waveform
+    const auto& peaks = sample->peaks;
+    const float mid = area.getCentreY(), half = area.getHeight() * 0.48f;
+    const int w = (int) area.getWidth();
+    for (int px = 0; px < w; ++px)
+    {
+        const float n0 = (float) px / (float) w, n1 = (float) (px + 1) / (float) w;
+        const size_t i0 = (size_t) (n0 * (float) peaks.size());
+        const size_t i1 = jmax (i0 + 1, (size_t) (n1 * (float) peaks.size()));
+        float lo = 0, hi = 0;
+        for (size_t i = i0; i < jmin (i1, peaks.size()); ++i) { lo = jmin (lo, peaks[i].first); hi = jmax (hi, peaks[i].second); }
+        const float x = area.getX() + (float) px;
+        const bool inside = x >= x0 && x <= x1;
+        g.setColour (inside ? Pal::accent2.withAlpha (0.75f) : Pal::dim.withAlpha (0.35f));
+        g.drawVerticalLine ((int) x, mid - hi * half, mid - lo * half + 1.0f);
+    }
+
+    g.setColour (Pal::bg.withAlpha (0.45f));
+    g.fillRect (Rectangle<float> (area.getX(), area.getY(), x0 - area.getX(), area.getHeight()));
+    g.fillRect (Rectangle<float> (x1, area.getY(), area.getRight() - x1, area.getHeight()));
+
+    // spray zone around position
+    const float px = normToX (rs + pos * (re - rs));
+    const float sprayW = spray * (x1 - x0);
+    g.setColour (Pal::accent.withAlpha (0.10f));
+    g.fillRect (Rectangle<float> (px - sprayW * 0.5f, area.getY(), sprayW, area.getHeight()));
+
+    // region handles
+    for (float hx : { x0, x1 })
+    {
+        g.setColour (Pal::text.withAlpha (0.85f));
+        g.drawLine (hx, area.getY(), hx, area.getBottom(), 1.5f);
+        Path tab;
+        tab.addTriangle (hx - 6, area.getY() - 6, hx + 6, area.getY() - 6, hx, area.getY() + 4);
+        g.fillPath (tab);
+    }
+
+    // position marker
+    g.setColour (Pal::accent);
+    g.drawLine (px, area.getY(), px, area.getBottom(), 2.0f);
+
+    // grain cloud
+    for (int i = 0; i < numDots; ++i)
+    {
+        const auto& d = dots[(size_t) i];
+        const float gx = normToX (d.samplePos);
+        const float gy = mid - d.pan * half * 0.85f;
+        const float env = std::sin (MathConstants<float>::pi * jlimit (0.0f, 1.0f, d.life));
+        const float r = 2.5f + 4.5f * env;
+        g.setColour (Pal::accent.withAlpha (0.25f + 0.65f * env));
+        g.fillEllipse (gx - r, gy - r, r * 2, r * 2);
+    }
+
+    // scanning playhead
+    if (playhead >= 0.0f)
+    {
+        g.setColour (Pal::text.withAlpha (0.6f));
+        const float hx = normToX (playhead);
+        g.drawLine (hx, area.getY(), hx, area.getBottom(), 1.0f);
+    }
+
+    g.setColour (Pal::dim);
+    g.setFont (FontOptions (12.0f));
+    g.drawText (String (sample->seconds(), 2) + " s", area.removeFromBottom (14), Justification::bottomRight);
+}
+
+WaveformView::Drag WaveformView::hitDrag (float x) const
+{
+    float rs = proc.apvts.getRawParameterValue (PID::regionStart)->load();
+    float re = proc.apvts.getRawParameterValue (PID::regionEnd)->load();
+    if (std::abs (x - normToX (rs)) < 8) return Drag::Start;
+    if (std::abs (x - normToX (re)) < 8) return Drag::End;
+    return Drag::Position;
+}
+
+void WaveformView::mouseMove (const MouseEvent& e)
+{
+    const auto d = proc.getSample() ? hitDrag (e.position.x) : Drag::None;
+    setMouseCursor (d == Drag::Start || d == Drag::End ? MouseCursor::LeftRightResizeCursor
+                    : d == Drag::Position ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor);
+}
+
+static const char* dragParam (int d)
+{
+    return d == 1 ? PID::regionStart : d == 2 ? PID::regionEnd : PID::position;
+}
+
+void WaveformView::setParam (const char* id, float v)
+{
+    if (auto* p = proc.apvts.getParameter (id))
+        p->setValueNotifyingHost (p->convertTo0to1 (v));
+}
+void WaveformView::beginGesture (const char* id) { if (auto* p = proc.apvts.getParameter (id)) p->beginChangeGesture(); }
+void WaveformView::endGesture (const char* id)   { if (auto* p = proc.apvts.getParameter (id)) p->endChangeGesture(); }
+
+void WaveformView::mouseDown (const MouseEvent& e)
+{
+    if (proc.getSample() == nullptr) return;
+    dragging = hitDrag (e.position.x);
+    beginGesture (dragParam ((int) dragging));
+    mouseDrag (e);
+}
+
+void WaveformView::mouseDrag (const MouseEvent& e)
+{
+    if (dragging == Drag::None) return;
+    const float n = xToNorm (e.position.x);
+    const float rs = proc.apvts.getRawParameterValue (PID::regionStart)->load();
+    const float re = proc.apvts.getRawParameterValue (PID::regionEnd)->load();
+    if (dragging == Drag::Start)      setParam (PID::regionStart, jmin (n, re - 0.002f));
+    else if (dragging == Drag::End)   setParam (PID::regionEnd, jmax (n, rs + 0.002f));
+    else if (re > rs)                 setParam (PID::position, jlimit (0.0f, 1.0f, (n - rs) / (re - rs)));
+}
+
+void WaveformView::mouseUp (const MouseEvent&)
+{
+    if (dragging != Drag::None) endGesture (dragParam ((int) dragging));
+    dragging = Drag::None;
+}
+
+bool WaveformView::isInterestedInFileDrag (const StringArray& files)
+{
+    for (auto& f : files) if (gs::isAudioFile (f)) return true;
+    return false;
+}
+
+void WaveformView::filesDropped (const StringArray& files, int, int)
+{
+    dragHover = false;
+    for (auto& f : files)
+        if (gs::isAudioFile (f))
+        {
+            auto r = proc.loadSampleFile (File (f));
+            if (onMessage) onMessage (r.wasOk() ? String() : r.getErrorMessage());
+            break;
+        }
+    repaint();
+}
+
+//==============================================================================
+void RhythmPlaceholder::paint (Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (Pal::panel);
+    g.fillRoundedRectangle (r, 8.0f);
+    g.setColour (Pal::outline);
+    g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
+
+    auto inner = r.reduced (14.0f, 10.0f);
+    g.setColour (Pal::accent);
+    g.setFont (FontOptions (13.0f, Font::bold));
+    g.drawText ("RHYTHM", inner.removeFromTop (18), Justification::centredLeft);
+
+    // a faint preview of a drawn gate pattern
+    auto lane = inner.reduced (0, 6);
+    g.setColour (Pal::outline);
+    for (int i = 0; i <= 16; ++i)
+    {
+        const float x = lane.getX() + lane.getWidth() * (float) i / 16.0f;
+        g.drawVerticalLine ((int) x, lane.getY(), lane.getBottom());
+    }
+    Path p;
+    const float steps[] = { 1, .2f, .8f, .2f, 1, .5f, .8f, 0, 1, .2f, .7f, .3f, 1, .6f, .4f, .9f };
+    p.startNewSubPath (lane.getX(), lane.getBottom());
+    for (int i = 0; i < 16; ++i)
+    {
+        const float x0 = lane.getX() + lane.getWidth() * (float) i / 16.0f;
+        const float x1 = lane.getX() + lane.getWidth() * (float) (i + 1) / 16.0f;
+        const float y = lane.getBottom() - steps[i] * lane.getHeight();
+        p.lineTo (x0, y); p.lineTo (x1 - 3, y); p.lineTo (x1 - 3, lane.getBottom());
+    }
+    g.setColour (Pal::accent.withAlpha (0.12f));
+    g.fillPath (p);
+    g.setColour (Pal::text.withAlpha (0.55f));
+    g.setFont (FontOptions (15.0f));
+    g.drawText ("Rhythm editor arrives in checkpoint 2  (draw Volume, Position, Pitch, Filter... in sync with Ableton)",
+                lane, Justification::centred);
+}
+
+//==============================================================================
+GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
+    : AudioProcessorEditor (p), proc (p), waveform (p),
+      keyboard (p.keyboardState, MidiKeyboardComponent::horizontalKeyboard)
+{
+    setLookAndFeel (&lnf);
+
+    addAndMakeVisible (waveform);
+    waveform.onMessage = [this] (const String& m) { statusLabel.setText (m, dontSendNotification); };
+
+    addAndMakeVisible (loadButton);
+    loadButton.onClick = [this] { openLoadDialog(); };
+
+    sampleLabel.setFont (FontOptions (14.0f));
+    sampleLabel.setColour (Label::textColourId, Pal::text);
+    addAndMakeVisible (sampleLabel);
+    statusLabel.setFont (FontOptions (13.0f));
+    statusLabel.setColour (Label::textColourId, Colour (0xffff6b6b));
+    statusLabel.setJustificationType (Justification::centredRight);
+    addAndMakeVisible (statusLabel);
+
+    // GRAIN
+    knob (PID::position, "Position");
+    choice (PID::scanMode, "Scan");
+    knob (PID::scanSpeed, "Scan Speed");
+    knob (PID::spray, "Spray");
+    knob (PID::size, "Size");
+    knob (PID::density, "Density");
+    choice (PID::window, "Window");
+    knob (PID::reverse, "Reverse");
+    // PITCH / SPACE
+    knob (PID::pitch, "Pitch");
+    knob (PID::fine, "Fine");
+    knob (PID::pitchRandom, "Random");
+    knob (PID::panSpread, "Pan Spread");
+    knob (PID::width, "Width");
+    // ENVELOPE / FILTER / OUTPUT
+    knob (PID::attack, "Attack");
+    knob (PID::decay, "Decay");
+    knob (PID::sustain, "Sustain");
+    knob (PID::release, "Release");
+    choice (PID::filterType, "Filter");
+    knob (PID::cutoff, "Cutoff");
+    knob (PID::resonance, "Resonance");
+    knob (PID::volume, "Volume");
+
+    addAndMakeVisible (keyTrack);
+    keyTrackAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::keyTrack, keyTrack);
+
+    addAndMakeVisible (rhythm);
+
+    keyboard.setAvailableRange (24, 108);
+    keyboard.setLowestVisibleKey (36);
+    keyboard.setKeyWidth (18.0f);
+    keyboard.setColour (MidiKeyboardComponent::whiteNoteColourId, Colour (0xffe8e4dc));
+    keyboard.setColour (MidiKeyboardComponent::blackNoteColourId, Colour (0xff1a1a1a));
+    addAndMakeVisible (keyboard);
+
+    proc.addChangeListener (this);
+    updateSampleLabel();
+    setSize (1060, 760);
+}
+
+GrainShaperEditor::~GrainShaperEditor()
+{
+    proc.removeChangeListener (this);
+    setLookAndFeel (nullptr);
+}
+
+Knob& GrainShaperEditor::knob (const char* id, const char* caption)
+{
+    knobs.push_back (std::make_unique<Knob> (proc.apvts, id, caption));
+    addAndMakeVisible (*knobs.back());
+    byId[id] = knobs.back().get();
+    return *knobs.back();
+}
+
+Choice& GrainShaperEditor::choice (const char* id, const char* caption)
+{
+    choices.push_back (std::make_unique<Choice> (proc.apvts, id, caption));
+    addAndMakeVisible (*choices.back());
+    byId[id] = choices.back().get();
+    return *choices.back();
+}
+
+void GrainShaperEditor::changeListenerCallback (ChangeBroadcaster*)
+{
+    updateSampleLabel();
+    waveform.repaint();
+}
+
+void GrainShaperEditor::updateSampleLabel()
+{
+    if (auto s = proc.getSample())
+        sampleLabel.setText (s->name + "   " + String (s->seconds(), 2) + " s   "
+                             + String (roundToInt (s->sampleRate)) + " Hz", dontSendNotification);
+    else
+        sampleLabel.setText ("No sample loaded", dontSendNotification);
+}
+
+void GrainShaperEditor::openLoadDialog()
+{
+    chooser = std::make_unique<FileChooser> ("Load a sample", File::getSpecialLocation (File::userMusicDirectory),
+                                             "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a;*.caf");
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                          [this] (const FileChooser& fc)
+                          {
+                              auto f = fc.getResult();
+                              if (f == File()) return;
+                              auto r = proc.loadSampleFile (f);
+                              statusLabel.setText (r.wasOk() ? String() : r.getErrorMessage(), dontSendNotification);
+                          });
+}
+
+namespace
+{
+    struct Section { const char* title; std::vector<const char*> ids; float weight; };
+}
+
+void GrainShaperEditor::paint (Graphics& g)
+{
+    g.fillAll (Pal::bg);
+
+    auto header = getLocalBounds().removeFromTop (46).reduced (16, 0);
+    g.setColour (Pal::accent);
+    g.setFont (FontOptions (22.0f, Font::bold));
+    g.drawText ("GRAIN", header.removeFromLeft (76), Justification::centredLeft);
+    g.setColour (Pal::text);
+    g.drawText ("SHAPER", header.removeFromLeft (100), Justification::centredLeft);
+
+    for (auto& [title, r] : sectionRects)
+    {
+        g.setColour (Pal::panel);
+        g.fillRoundedRectangle (r.toFloat(), 8.0f);
+        g.setColour (Pal::outline);
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 8.0f, 1.0f);
+        g.setColour (Pal::accent);
+        g.setFont (FontOptions (12.0f, Font::bold));
+        g.drawText (title, r.reduced (12, 6).removeFromTop (14), Justification::centredLeft);
+    }
+}
+
+void GrainShaperEditor::resized()
+{
+    auto area = getLocalBounds();
+    auto header = area.removeFromTop (46).reduced (16, 9);
+    header.removeFromLeft (190);
+    loadButton.setBounds (header.removeFromLeft (120));
+    header.removeFromLeft (12);
+    statusLabel.setBounds (header.removeFromRight (320));
+    sampleLabel.setBounds (header);
+
+    area.reduce (12, 0);
+    keyboard.setBounds (area.removeFromBottom (70).reduced (0, 6));
+    keyboard.setKeyWidth ((float) keyboard.getWidth() / 50.0f); // C1..C8 = 50 white keys
+
+    waveform.setBounds (area.removeFromTop (180));
+    area.removeFromTop (8);
+
+    sectionRects.clear();
+    auto layoutRow = [this] (Rectangle<int> row, const std::vector<Section>& sections)
+    {
+        float total = 0; for (auto& s : sections) total += s.weight;
+        const int gap = 8;
+        const int usable = row.getWidth() - gap * ((int) sections.size() - 1);
+        for (size_t i = 0; i < sections.size(); ++i)
+        {
+            const auto& s = sections[i];
+            const int w = i + 1 == sections.size() ? row.getWidth() : roundToInt (usable * s.weight / total);
+            auto r = row.removeFromLeft (w);
+            row.removeFromLeft (gap);
+            sectionRects.push_back ({ s.title, r });
+            auto inner = r.reduced (6, 4).withTrimmedTop (16);
+            const int cw = inner.getWidth() / (int) s.ids.size();
+            for (auto* id : s.ids)
+            {
+                auto cell = inner.removeFromLeft (cw);
+                if (String (id) == PID::keyTrack)
+                    keyTrack.setBounds (cell.withSizeKeepingCentre (cell.getWidth() - 4, 26));
+                else if (auto* c = byId[id])
+                    c->setBounds (cell);
+            }
+        }
+    };
+
+    const int rowH = 104;
+    layoutRow (area.removeFromTop (rowH), { { "GRAIN", { PID::position, PID::scanMode, PID::scanSpeed, PID::spray,
+                                                         PID::size, PID::density, PID::window, PID::reverse }, 8 } });
+    area.removeFromTop (8);
+    layoutRow (area.removeFromTop (rowH), { { "PITCH", { PID::pitch, PID::fine, PID::pitchRandom, PID::keyTrack }, 4 },
+                                            { "SPACE", { PID::panSpread, PID::width }, 2 },
+                                            { "OUTPUT", { PID::volume }, 1.2f } });
+    area.removeFromTop (8);
+    auto bottomRow = area.removeFromBottom (rowH);
+    area.removeFromBottom (8);
+    rhythm.setBounds (area);
+    layoutRow (bottomRow, { { "ENVELOPE", { PID::attack, PID::decay, PID::sustain, PID::release }, 4 },
+                            { "FILTER", { PID::filterType, PID::cutoff, PID::resonance }, 3 } });
+    repaint();
+}

@@ -1,0 +1,129 @@
+#pragma once
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_dsp/juce_dsp.h>
+#include "SampleData.h"
+#include <array>
+#include <atomic>
+#include <random>
+
+namespace gs
+{
+    enum class ScanMode   { Freeze = 0, Forward, Backward, PingPong };
+    enum class WindowType { Hann = 0, Tukey, Triangle, Hard };
+    enum class FilterType { Off = 0, LowPass, HighPass, BandPass };
+
+    juce::StringArray scanModeNames();
+    juce::StringArray windowNames();
+    juce::StringArray filterNames();
+
+    /** Every sound setting, as plain values (filled from the parameters once per block). */
+    struct GrainParams
+    {
+        float position = 0.0f;        // 0..1 within the region
+        ScanMode scanMode = ScanMode::Freeze;
+        float scanSpeed = 1.0f;       // x real time
+        float spray = 0.0f;           // 0..1 of the region
+        float sizeMs = 120.0f;
+        float density = 20.0f;        // grains per second
+        float pitch = 0.0f;           // semitones
+        float fine = 0.0f;            // cents
+        float pitchRandom = 0.0f;     // +/- semitones
+        bool keyTrack = true;
+        WindowType window = WindowType::Hann;
+        float reverse = 0.0f;         // 0..1 chance
+        float panSpread = 0.3f;       // 0..1
+        float width = 1.0f;           // 0..2
+        float regionStart = 0.0f, regionEnd = 1.0f;
+        float attack = 0.01f, decay = 0.2f, sustain = 1.0f, release = 0.4f;
+        FilterType filter = FilterType::Off;
+        float cutoff = 8000.0f, resonance = 0.2f;
+        float volumeDb = -6.0f;
+    };
+
+    /** Modulation from the rhythm lanes (checkpoint 2+). Neutral values = no change. */
+    struct Modulation
+    {
+        float volume = 1.0f;      // 0..1 multiplier
+        float position = 0.0f;    // added, in region fraction
+        float pitch = 0.0f;       // added semitones
+        float density = 1.0f;     // multiplier
+        float cutoff = 0.0f;      // added octaves
+        float pan = 0.0f;         // -1..1
+        bool triggerMode = false; // grains only fire on trigger hits
+    };
+
+    /** One grain in flight, for the display: where it reads in the sample (0..1) and how far through it is. */
+    struct GrainDot { float samplePos, life, pan; };
+
+    class GrainEngine
+    {
+    public:
+        static constexpr int kMaxVoices = 16;
+        static constexpr int kMaxGrainsPerVoice = 96;
+
+        GrainEngine();
+
+        void prepare (double sampleRate, int maxBlock);
+        void setSample (SamplePtr s);                 // audio thread hands over via the processor
+        const SampleData* getSample() const noexcept { return sample.get(); }
+
+        void noteOn (int note, float velocity);
+        void noteOff (int note);
+        void allNotesOff();
+
+        /** Render `numSamples` into `out` (stereo, added). `triggers` = sample offsets of rhythm hits (trigger mode). */
+        void render (juce::AudioBuffer<float>& out, int start, int numSamples, const GrainParams& p,
+                     const Modulation& mod, const std::vector<int>* triggers = nullptr);
+
+        /** Display feed: copy of grains currently sounding (lock-free snapshot, may be slightly torn). */
+        int getGrainDots (GrainDot* dest, int maxDots) const;
+        /** Current playhead (0..1 of the sample) of the most recent voice, or -1. */
+        float getPlayhead() const noexcept { return playhead.load(); }
+        int activeVoices() const noexcept;
+        int grainsStartedTotal() const noexcept { return grainsStarted; } // for tests
+
+    private:
+        struct Grain
+        {
+            bool active = false;
+            double pos = 0.0, inc = 1.0;   // read position in sample frames, step per output sample
+            int length = 0, age = 0;
+            float gainL = 0.0f, gainR = 0.0f;
+        };
+
+        struct Voice
+        {
+            bool active = false;
+            int note = 60;
+            float velocity = 1.0f;
+            juce::ADSR env;
+            double scanPos = 0.0;          // sample frames
+            double scanDir = 1.0;
+            double untilNextGrain = 0.0;   // output samples
+            juce::uint32 order = 0;
+            std::array<Grain, kMaxGrainsPerVoice> grains;
+        };
+
+        void startGrain (Voice& v, const GrainParams& p, const Modulation& mod, double regionLo, double regionHi);
+        float windowAt (float phase, WindowType w) const noexcept;
+
+        SamplePtr sample;
+        double hostRate = 44100.0;
+        std::array<Voice, kMaxVoices> voices;
+        juce::uint32 noteCounter = 0;
+        std::mt19937 rng { 1234567u };
+        std::uniform_real_distribution<float> uni { 0.0f, 1.0f };
+
+        juce::dsp::StateVariableTPTFilter<float> filter;
+        FilterType lastFilter = FilterType::Off;
+        juce::AudioBuffer<float> scratch;
+
+        // display
+        static constexpr int kDots = 256;
+        std::array<std::atomic<float>, kDots * 3> dots;
+        std::atomic<int> dotCount { 0 };
+        std::atomic<float> playhead { -1.0f };
+        int grainsStarted = 0;
+    };
+}
