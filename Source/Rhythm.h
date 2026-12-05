@@ -63,7 +63,8 @@ namespace gs::rhythm
         int rate = 3;          // "1 bar"
         int grid = 5;          // "1/16"
         float depth = 1.0f;
-        float smooth = 0.0f;   // ms
+        float smooth = 0.0f;   // ms (Glide)
+        bool autoSmooth = false;
         float hz = 1.0f;       // used when rate is "Free (Hz)"
         int slope = 0;         // SlopeMode
         float slopeAmount = 0.5f;
@@ -105,7 +106,8 @@ namespace gs::rhythm
         double cycleBeats = 4.0;
         int gridSteps = 16;
         float depth = 1.0f;
-        float smoothMs = 0.0f;
+        float smoothMs = 0.0f;   // Glide: fixed smoothing time
+        bool autoSmooth = false; // Smooth: big jumps glide over an S-curve (up to ~40 ms)
     };
 
     class Modulator
@@ -135,7 +137,7 @@ namespace gs::rhythm
 
         double sampleRate = 44100.0;
         std::array<std::array<std::atomic<float>, kTable + 1>, NumLanes> tables;
-        std::array<float, NumLanes> smoothed {};
+        std::array<float, NumLanes> smoothed {}, smoothed2 {};
         std::array<bool, NumLanes> primed {};
         long long lastTriggerSlot = -1;
         std::array<std::atomic<float>, NumLanes> phase, value;

@@ -189,6 +189,8 @@ namespace gsui
         juce::TextButton pointTool { "Point" }, drawTool { "Draw" }, shapesButton { "Shapes" },
                          clearButton { "Clear" }, presetsButton { "Presets" }, saveButton { "Save" };
         juce::ToggleButton snapToggle { "Pitch Snap" };
+        juce::ToggleButton autoSmoothToggle { "Smooth" };
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoSmoothAtt;
         CurveEditor curve;
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> onAtt, snapAtt;
@@ -250,7 +252,9 @@ private:
     void showPresetMenu();
     void savePreset();
     juce::Label sampleLabel, statusLabel;
-    juce::ToggleButton keyTrack { "Key Track" };
+    juce::ToggleButton keyTrack { "Key Track" }, originalPitchToggle { "Original Pitch" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> originalPitchAttachment;
+    void updatePitchControls();
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> keyTrackAttachment;
     gsui::RhythmView rhythm;

@@ -14,6 +14,7 @@ namespace PID
     inline constexpr const char* declick     = "declick";
     inline constexpr const char* loopXfade   = "loopXfade";
     inline constexpr const char* zeroSnap    = "zeroSnap";
+    inline constexpr const char* originalPitch = "originalPitch";
     inline constexpr const char* position    = "position";
     inline constexpr const char* scanMode    = "scanMode";
     inline constexpr const char* scanSpeed   = "scanSpeed";
@@ -47,6 +48,7 @@ namespace PID
     inline juce::String laneDepth (int l)  { return gs::rhythm::laneId (l) + "Depth"; }
     inline juce::String laneSmooth (int l) { return gs::rhythm::laneId (l) + "Smooth"; }
     inline juce::String laneHz (int l)     { return gs::rhythm::laneId (l) + "Hz"; }
+    inline juce::String laneAutoSmooth (int l) { return gs::rhythm::laneId (l) + "AutoSmooth"; }
     inline juce::String laneSlope (int l)  { return gs::rhythm::laneId (l) + "Slope"; }
     inline juce::String laneSlopeAmt (int l) { return gs::rhythm::laneId (l) + "SlopeAmt"; }
 }

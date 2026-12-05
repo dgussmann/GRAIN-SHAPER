@@ -395,6 +395,10 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
 
     addAndMakeVisible (keyTrack);
     keyTrackAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::keyTrack, keyTrack);
+    addAndMakeVisible (originalPitchToggle);
+    originalPitchToggle.setTooltip ("Always play the sample at its original pitch: keys, Pitch, Fine, Random, Detune and the Pitch lane are ignored");
+    originalPitchAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::originalPitch, originalPitchToggle);
+    originalPitchToggle.onClick = [this] { updatePitchControls(); };
 
     addAndMakeVisible (rhythm);
 
@@ -433,8 +437,18 @@ Choice& GrainShaperEditor::choice (const char* id, const char* caption)
     return *choices.back();
 }
 
+void GrainShaperEditor::updatePitchControls()
+{
+    const bool locked = originalPitchToggle.getToggleState();
+    for (auto* id : { PID::pitch, PID::fine, PID::pitchRandom, PID::detune })
+        if (auto* c = byId[id]) { c->setEnabled (! locked); c->setAlpha (locked ? 0.3f : 1.0f); }
+    keyTrack.setEnabled (! locked);
+    keyTrack.setAlpha (locked ? 0.3f : 1.0f);
+}
+
 void GrainShaperEditor::updateModeControls()
 {
+    updatePitchControls();
     const bool sampler = modeBox.getSelectedItemIndex() == 1;
     loopToggle.setVisible (sampler);
     scrubBox.setVisible (sampler);
@@ -677,7 +691,11 @@ void GrainShaperEditor::resized()
             {
                 auto cell = inner.removeFromLeft (cw);
                 if (String (id) == PID::keyTrack)
-                    keyTrack.setBounds (cell.withSizeKeepingCentre (cell.getWidth() - 2, 26));
+                {
+                    auto both = cell.withSizeKeepingCentre (cell.getWidth() - 2, 56);
+                    keyTrack.setBounds (both.removeFromTop (28));
+                    originalPitchToggle.setBounds (both);
+                }
                 else if (auto* c = byId[id])
                     c->setBounds (cell);
             }
@@ -690,7 +708,7 @@ void GrainShaperEditor::resized()
                                             { "SPACE", { PID::panSpread, PID::width }, 2 },
                                             { "OUTPUT", { PID::volume }, 1.1f } });
     area.removeFromTop (8);
-    layoutRow (area.removeFromTop (rowH), { { "PITCH", { PID::pitch, PID::fine, PID::pitchRandom, PID::detune, PID::keyTrack }, 5 },
+    layoutRow (area.removeFromTop (rowH), { { "PITCH", { PID::pitch, PID::fine, PID::pitchRandom, PID::detune, PID::keyTrack }, 5.4f },
                                             { "ENVELOPE", { PID::attack, PID::decay, PID::sustain, PID::release }, 4 },
                                             { "FILTER", { PID::filterType, PID::cutoff, PID::resonance }, 3 } });
     area.removeFromTop (8);

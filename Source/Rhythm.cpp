@@ -298,6 +298,7 @@ namespace gs::rhythm
             lane.setProperty ("grid", gridNames()[s.grid], nullptr);
             lane.setProperty ("depth", s.depth, nullptr);
             lane.setProperty ("smooth", s.smooth, nullptr);
+            lane.setProperty ("autoSmooth", s.autoSmooth, nullptr);
             lane.setProperty ("hz", s.hz, nullptr);
             lane.setProperty ("slope", slopeNames()[s.slope], nullptr);
             lane.setProperty ("slopeAmount", s.slopeAmount, nullptr);
@@ -322,6 +323,7 @@ namespace gs::rhythm
             s.grid = gridIndex (lane.getProperty ("grid", "1/16").toString());
             s.depth = (float) lane.getProperty ("depth", defaultDepth (l));
             s.smooth = (float) lane.getProperty ("smooth", 0.0f);
+            s.autoSmooth = (bool) lane.getProperty ("autoSmooth", false);
             s.hz = (float) lane.getProperty ("hz", 1.0f);
             s.slope = jmax (0, slopeNames().indexOf (lane.getProperty ("slope", "Off").toString()));
             s.slopeAmount = (float) lane.getProperty ("slopeAmount", 0.5f);
@@ -905,16 +907,29 @@ namespace gs::rhythm
                 target = 0.5f + (float) std::round ((target - 0.5f) * 2.0f * rt.depth) / (2.0f * rt.depth);
 
             float& sm = smoothed[(size_t) l];
-            if (rt.smoothMs > 0.5f && primed[(size_t) l])
+            float& sm2 = smoothed2[(size_t) l];
+            if (! primed[(size_t) l]) { sm = sm2 = target; }
+            else if (rt.autoSmooth)
+            {
+                // Smooth: two cascaded followers give an S-shaped glide with no corner at its start;
+                // the bigger the jump, the longer the glide (up to ~40 ms), small moves stay quick
+                const float jump = std::abs (target - sm2);
+                const float tauMs = std::max (rt.smoothMs * 0.5f, 1.0f + 9.0f * std::min (1.0f, jump * 1.5f));
+                const float a = std::exp (-(float) samples / (float) (sampleRate * tauMs * 0.001));
+                sm  = target + (sm - target) * a;
+                sm2 = sm + (sm2 - sm) * a;
+            }
+            else if (rt.smoothMs > 0.5f)
             {
                 const float a = std::exp (-(float) samples / (float) (sampleRate * rt.smoothMs * 0.001));
                 sm = target + (sm - target) * a;
+                sm2 = sm;
             }
             else
-                sm = target;
+                sm = sm2 = target;
             primed[(size_t) l] = true;
 
-            const float v = sm;
+            const float v = sm2;
             value[(size_t) l].store (v, std::memory_order_relaxed);
 
             switch (l)

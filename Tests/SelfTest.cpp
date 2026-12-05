@@ -685,6 +685,47 @@ int main (int argc, char** argv)
         f.deleteFile();
     }
 
+    // 31. Smooth (per lane): big jumps glide over an S-curve; Original Pitch ignores every pitch change
+    {
+        R::Modulator m; m.prepare (48000.0);
+        m.setTable (R::Volume, R::steps ({ 1.0f, 0.0f }));
+        std::array<R::LaneRuntime, R::NumLanes> lanes;
+        lanes[R::Volume].on = true; lanes[R::Volume].cycleBeats = 4.0; lanes[R::Volume].gridSteps = 2; lanes[R::Volume].depth = 1.0f;
+        auto valueAfter = [&] (bool smooth, double ms)
+        {
+            lanes[R::Volume].autoSmooth = smooth;
+            m.reset();
+            const double bps = 120.0 / 60.0 / 48000.0;
+            float v = 1.0f;
+            const int stepAt = 48000;                       // beat 2 at 120 BPM: the 1 -> 0 step
+            for (int pos = stepAt - 4800; pos < stepAt + (int) (ms * 48.0); pos += 32)
+                v = m.compute (pos * bps, lanes, 0, true, 32).volume;
+            return v;
+        };
+        const float hard1 = valueAfter (false, 1.0), soft1 = valueAfter (true, 1.0), soft2 = valueAfter (true, 2.0);
+        const float soft40 = valueAfter (true, 40.0), soft60 = valueAfter (true, 60.0);
+        check (hard1 < 0.01f && soft1 > 0.9f && soft2 > 0.75f && soft40 < 0.15f && soft60 < 0.03f,
+               "Smooth turns a hard step into a ~40 ms S-curve (1 ms: " + String (soft1, 2) + ", 40 ms: " + String (soft40, 2)
+               + ", 60 ms: " + String (soft60, 3) + "; off: " + String (hard1, 2) + ")");
+        // small moves stay quick
+        m.setTable (R::Volume, R::steps ({ 1.0f, 0.9f }));
+        const float small = valueAfter (true, 15.0);
+        check (std::abs (small - 0.9f) < 0.01f, "Smooth leaves small moves quick (" + String (small, 3) + " after 15 ms)");
+
+        for (int mode = 0; mode < 2; ++mode)
+        {
+            auto sp = p; sp.mode = (gs::EngineMode) mode; sp.position = 0.0f; sp.pitch = 5; sp.fine = 30; sp.detune = 20; sp.pitchRandom = 3;
+            sp.originalPitch = true;
+            gs::GrainEngine e; e.prepare (48000.0, 512); e.setSample (sine); e.noteOn (72, 1.0f);
+            AudioBuffer<float> out (2, 48000); out.clear();
+            gs::Modulation mod; mod.pitch = 7.0f;
+            for (int pos = 0; pos < 48000; pos += 32) e.render (out, pos, 32, sp, mod);
+            const double f = estimateFreq (out, 48000.0, 4800);
+            check (std::abs (f - 440.0) < 8.0, String (mode ? "Sampler" : "Granular") + ": Original Pitch plays 440 Hz on C4 with Pitch, Fine, Random, Detune and the Pitch lane all set ("
+                   + String (f, 1) + " Hz)");
+        }
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

@@ -157,7 +157,8 @@ namespace gs
         while (centre < lo) centre += regionLen;
         while (centre >= hi) centre -= regionLen;
 
-        const float semis = p.pitch + p.fine * 0.01f + mod.pitch
+        const float semis = p.originalPitch ? 0.0f
+                          : p.pitch + p.fine * 0.01f + mod.pitch
                           + (p.keyTrack ? (float) (v.note - 60) : 0.0f)
                           + (uni (rng) * 2.0f - 1.0f) * p.pitchRandom
                           + (v.detuneFlip ? 0.5f : -0.5f) * p.detune * 0.01f;
@@ -167,7 +168,7 @@ namespace gs
         const bool reversed = uni (rng) < p.reverse;
         const int length = std::max (16, (int) (p.sizeMs * 0.001 * hostRate));
 
-        if (p.detune > 0.01f)
+        if (p.detune > 0.01f && ! p.originalPitch)
         {
             // Unison / Reese: each detuned layer reads the sample continuously at its own speed
             // (looping a short window around the read point), so the layers stay phase-coherent
@@ -246,10 +247,13 @@ namespace gs
             v.fadeLeft = 0;
         }
 
-        const float semis = p.pitch + p.fine * 0.01f + mod.pitch + v.noteSemis
+        const float semis = p.originalPitch ? 0.0f
+                          : p.pitch + p.fine * 0.01f + mod.pitch + v.noteSemis
                           + (p.keyTrack ? (float) (v.note - 60) : 0.0f);
         const double base = std::pow (2.0, semis / 12.0) * sample->sampleRate / hostRate;
-        const bool two = p.detune > 0.01f;
+        const bool two = p.detune > 0.01f && ! p.originalPitch;
+        // Original Pitch: Position moves never bend the pitch either
+        const ScrubMode scrub = p.originalPitch ? ScrubMode::KeepPitch : p.scrub;
         const double rA = base * (two ? std::pow (2.0, p.detune / 2400.0) : 1.0);
         const double rB = base * std::pow (2.0, -p.detune / 2400.0);
         const int cut = sincBest().cutoffIndexFor (std::max (rA, rB));
@@ -300,12 +304,12 @@ namespace gs
         if (std::abs (delta) > 0.5)
         {
             const double bigJump = sample->sampleRate * 0.03 + std::abs (rA) * numSamples * 2.0;
-            if (p.scrub == ScrubMode::Tape && std::abs (delta) < bigJump)
+            if (scrub == ScrubMode::Tape && std::abs (delta) < bigJump)
             {
                 glide = true;
                 v.lastOffset = target;
             }
-            else if (p.scrub != ScrubMode::KeepPitch || v.sinceJump >= (int) (hostRate * 0.03) || std::abs (delta) >= bigJump)
+            else if (scrub != ScrubMode::KeepPitch || v.sinceJump >= (int) (hostRate * 0.03) || std::abs (delta) >= bigJump)
             {
                 beginFade (v.playA + v.lastOffset, v.playB + v.lastOffset, jumpFade, v.finished);
                 v.lastOffset = target;

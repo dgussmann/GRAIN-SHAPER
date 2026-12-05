@@ -414,6 +414,12 @@ void CurveEditor::paint (Graphics& g)
         g.setFont (FontOptions (13.0f));
         g.drawText ("Lane off - draw on it, press On, or double-click its tab", r.reduced (8), Justification::topRight);
     }
+    else if (lane == R::Pitch && proc.apvts.getRawParameterValue (PID::originalPitch)->load() > 0.5f)
+    {
+        g.setColour (Pal::accent2);
+        g.setFont (FontOptions (13.0f));
+        g.drawText ("Original Pitch is on - this lane is ignored", r.reduced (8), Justification::topRight);
+    }
 }
 
 //==============================================================================
@@ -437,7 +443,10 @@ RhythmView::RhythmView (GrainShaperProcessor& p) : proc (p), curve (p)
     setupLabel (rateLabel, "RATE");
     setupLabel (gridLabel, "GRID");
     setupLabel (depthLabel, "DEPTH");
-    setupLabel (smoothLabel, "SMOOTH");
+    setupLabel (smoothLabel, "GLIDE");
+    smoothSlider.setTooltip ("Glide: smooths every change in this lane over a fixed time");
+    autoSmoothToggle.setTooltip ("Smooth: big jumps in this lane glide over a soft S-curve (up to ~40 ms) so they don't click; small moves stay quick");
+    addAndMakeVisible (autoSmoothToggle);
     setupLabel (swingLabel, "SWING");
     setupLabel (modeLabel, "MODE");
     setupLabel (hzLabel, "HZ");
@@ -503,6 +512,8 @@ void RhythmView::selectLane (int l)
     for (int i = 0; i < tabs.size(); ++i) { tabs[i]->selected = i == lane; tabs[i]->repaint(); }
 
     onAtt.reset(); rateAtt.reset(); depthAtt.reset(); smoothAtt.reset(); hzAtt.reset(); slopeAtt.reset(); slopeAmtAtt.reset();
+    autoSmoothAtt.reset();
+    autoSmoothAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::laneAutoSmooth (lane), autoSmoothToggle);
     hzAtt       = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, PID::laneHz (lane), hzSlider);
     slopeAtt    = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, PID::laneSlope (lane), slopeBox);
     slopeAmtAtt = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, PID::laneSlopeAmt (lane), slopeAmtSlider);
@@ -524,7 +535,7 @@ void RhythmView::updateLaneControls()
     hzSlider.setEnabled (free);
     hzSlider.setAlpha (free ? 1.0f : 0.35f);
     hzLabel.setAlpha (free ? 1.0f : 0.35f);
-    for (auto* c : std::initializer_list<Component*> { &smoothLabel, &smoothSlider, &slopeLabel, &slopeBox, &slopeAmtSlider,
+    for (auto* c : std::initializer_list<Component*> { &smoothLabel, &smoothSlider, &slopeLabel, &slopeBox, &slopeAmtSlider, &autoSmoothToggle,
                                                        &pointTool, &drawTool })
         c->setVisible (! trig);
     shapesButton.setVisible (true);
@@ -774,6 +785,8 @@ void RhythmView::resized()
     slopeBox.setBounds (row3.removeFromLeft (96));
     row3.removeFromLeft (6);
     slopeAmtSlider.setBounds (row3.removeFromLeft (90));
+    row3.removeFromLeft (14);
+    autoSmoothToggle.setBounds (row3.removeFromLeft (84));
     row3.removeFromLeft (16);
     snapToggle.setBounds (row3.removeFromLeft (104));
     clearButton.setBounds (row3.removeFromRight (60));

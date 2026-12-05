@@ -52,6 +52,7 @@ namespace gs
         float declickMs = 2.0f;       // shortest volume / pan / filter change (rhythm lanes)
         float loopXfadeMs = 10.0f;    // Sampler mode loop crossfade
         bool zeroSnap = false;        // Sampler mode: snap start and loop points to zero crossings
+        bool originalPitch = false;   // always play at the sample's own pitch (keys, Pitch knobs, Detune, Pitch lane ignored)
     };
 
     /** Modulation from the rhythm lanes (checkpoint 2+). Neutral values = no change. */

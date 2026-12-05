@@ -44,6 +44,7 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::loopXfade, 1 }, "Loop Crossfade", skewed (1.0f, 100.0f, 15.0f), 10.0f,
                                                 fmt ([] (float v) { return String (roundToInt (v)) + " ms"; })));
     add (std::make_unique<AudioParameterBool> (ParameterID { PID::zeroSnap, 1 }, "Zero Snap", false));
+    add (std::make_unique<AudioParameterBool> (ParameterID { PID::originalPitch, 1 }, "Original Pitch", false));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::position, 1 }, "Position", NormalisableRange<float> (0, 1), 0.25f, pct));
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::scanMode, 1 }, "Scan", gs::scanModeNames(), 0));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::scanSpeed, 1 }, "Scan Speed", skewed (0.01f, 4.0f, 0.5f), 0.25f,
@@ -92,7 +93,8 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
         add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneDepth (l), 1 }, name + " Depth", gs::rhythm::depthRange (l),
                                                     gs::rhythm::defaultDepth (l),
                                                     fmt ([l] (float v) { return gs::rhythm::depthText (l, v); })));
-        add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneSmooth (l), 1 }, name + " Smooth", skewed (0.0f, 250.0f, 30.0f), 0.0f,
+        add (std::make_unique<AudioParameterBool> (ParameterID { PID::laneAutoSmooth (l), 1 }, name + " Smooth", false));
+        add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneSmooth (l), 1 }, name + " Glide", skewed (0.0f, 250.0f, 30.0f), 0.0f,
                                                     fmt ([] (float v) { return String (roundToInt (v)) + " ms"; })));
         add (std::make_unique<AudioParameterFloat> (ParameterID { PID::laneHz (l), 1 }, name + " Free Rate", skewed (0.02f, 20.0f, 1.0f), 1.0f,
                                                     fmt ([] (float v) { return String (v, v < 1 ? 2 : 1) + " Hz"; })));
@@ -137,6 +139,7 @@ gs::GrainParams GrainShaperProcessor::currentParams() const
     p.declickMs   = v (PID::declick);
     p.loopXfadeMs = v (PID::loopXfade);
     p.zeroSnap    = v (PID::zeroSnap) > 0.5f;
+    p.originalPitch = v (PID::originalPitch) > 0.5f;
     p.position    = v (PID::position);
     p.scanMode    = (gs::ScanMode) (int) v (PID::scanMode);
     p.scanSpeed   = v (PID::scanSpeed);
@@ -215,6 +218,7 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         rt.gridSteps = gs::rhythm::gridSteps (rate, laneGrid[(size_t) l].load());
         rt.depth = apvts.getRawParameterValue (PID::laneDepth (l))->load();
         rt.smoothMs = apvts.getRawParameterValue (PID::laneSmooth (l))->load();
+        rt.autoSmooth = apvts.getRawParameterValue (PID::laneAutoSmooth (l))->load() > 0.5f;
         if (l == gs::rhythm::Filter && rt.on && rt.depth > 0.0f) filterLaneOn = true;
     }
     const float swing = apvts.getRawParameterValue (PID::swing)->load();
@@ -561,6 +565,7 @@ gs::rhythm::Pattern GrainShaperProcessor::currentPattern() const
         s.grid = getLaneGrid (l);
         s.depth = apvts.getRawParameterValue (PID::laneDepth (l))->load();
         s.smooth = apvts.getRawParameterValue (PID::laneSmooth (l))->load();
+        s.autoSmooth = apvts.getRawParameterValue (PID::laneAutoSmooth (l))->load() > 0.5f;
         s.hz = apvts.getRawParameterValue (PID::laneHz (l))->load();
         s.slope = (int) apvts.getRawParameterValue (PID::laneSlope (l))->load();
         s.slopeAmount = apvts.getRawParameterValue (PID::laneSlopeAmt (l))->load();
@@ -580,6 +585,7 @@ void GrainShaperProcessor::applyPattern (const gs::rhythm::Pattern& p)
         setParam (PID::laneRate (l), (float) s.rate);
         setParam (PID::laneDepth (l), s.depth);
         setParam (PID::laneSmooth (l), s.smooth);
+        setParam (PID::laneAutoSmooth (l), s.autoSmooth ? 1.0f : 0.0f);
         setParam (PID::laneHz (l), s.hz);
         setParam (PID::laneSlope (l), (float) s.slope);
         setParam (PID::laneSlopeAmt (l), s.slopeAmount);
