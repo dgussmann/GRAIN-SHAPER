@@ -726,6 +726,128 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---------------- Grain Shaper FX: live input ----------------
+    {
+        // emulate the FX processor: write each 32-sample slice of input into a ring buffer, then render from it
+        struct LiveRig
+        {
+            std::shared_ptr<gs::SampleData> ring = std::make_shared<gs::SampleData>();
+            gs::GrainEngine e;
+            double head = 0;
+            LiveRig()
+            {
+                ring->sampleRate = 48000.0; ring->audio.setSize (2, 48000 * 12); ring->audio.clear();
+                e.prepare (48000.0, 512); e.setSample (ring); e.noteOn (60, 1.0f);
+            }
+            AudioBuffer<float> run (const AudioBuffer<float>& in, gs::GrainParams p, std::function<gs::Modulation (int)> modAt = {},
+                                    std::function<std::vector<int> (int)> trigAt = {}, int holdFrom = -1)
+            {
+                p.live = true; p.liveWindow = 4.0 * 48000.0; p.attack = 0.001f; p.sustain = 1.0f;
+                AudioBuffer<float> out (2, in.getNumSamples()); out.clear();
+                const int len = ring->length();
+                double holdHead = -1;
+                for (int pos = 0; pos < in.getNumSamples(); pos += 32)
+                {
+                    const int n = jmin (32, in.getNumSamples() - pos);
+                    const bool hold = holdFrom >= 0 && pos >= holdFrom;
+                    if (! hold)
+                    {
+                        for (int i = 0; i < n; ++i)
+                            for (int c = 0; c < 2; ++c)
+                                ring->audio.setSample (c, (int) ((long long) (head + i) % len), in.getSample (jmin (c, in.getNumChannels() - 1), pos + i));
+                        p.liveHead = head; p.liveHold = false;
+                        head += n;
+                    }
+                    else
+                    {
+                        if (holdHead < 0) holdHead = head - 1;
+                        p.liveHead = holdHead; p.liveHold = true;
+                    }
+                    const auto mod = modAt ? modAt (pos) : gs::Modulation();
+                    std::vector<int> tr = trigAt ? trigAt (pos) : std::vector<int>();
+                    e.render (out, pos, n, p, mod, tr.empty() ? nullptr : &tr);
+                }
+                return out;
+            }
+        };
+        auto tone = [] (double f, int n) { AudioBuffer<float> b (2, n);
+            for (int i = 0; i < n; ++i) { const float v = 0.5f * (float) std::sin (MathConstants<double>::twoPi * f * i / 48000.0); b.setSample (0, i, v); b.setSample (1, i, v); }
+            return b; };
+        auto base = p; base.mode = gs::EngineMode::Sampler; base.position = 0.0f; base.volumeDb = 0.0f; base.panSpread = 0.0f;
+
+        // 32. pass-through: Sampler mode, no delay, no pitch -> the output is the track's audio, sample for sample
+        {
+            Random rnd (7);
+            AudioBuffer<float> in (2, 48000);
+            for (int i = 0; i < 48000; ++i) { const float x = rnd.nextFloat() - 0.5f; in.setSample (0, i, x); in.setSample (1, i, -x); }
+            LiveRig rig;
+            auto out = rig.run (in, base);
+            float err = 0;
+            for (int i = 200; i < 48000; ++i) err = jmax (err, std::abs (out.getSample (0, i) - in.getSample (0, i)), std::abs (out.getSample (1, i) - in.getSample (1, i)));
+            check (err < 1.0e-5f, "FX pass-through: Sampler mode passes the track's audio through untouched (max error " + String (err, 8) + ")");
+        }
+        // 33. Position = delay
+        {
+            Random rnd (8);
+            AudioBuffer<float> in (2, 96000);
+            for (int i = 0; i < 96000; ++i) { const float x = rnd.nextFloat() - 0.5f; in.setSample (0, i, x); in.setSample (1, i, x); }
+            LiveRig rig; auto q = base; q.position = 0.125f;   // 1/8 of 4 s = 0.5 s
+            auto out = rig.run (in, q);
+            float err = 0;
+            for (int i = 30000; i < 96000; ++i) err = jmax (err, std::abs (out.getSample (0, i) - in.getSample (0, i - 24000)));
+            check (err < 1.0e-5f, "FX Position delays the input (0.5 s, max error " + String (err, 8) + ")");
+        }
+        // 34. live pitch shift up an octave
+        {
+            LiveRig rig; auto q = base; q.pitch = 12.0f;
+            auto out = rig.run (tone (440.0, 96000), q);
+            const double f = estimateFreq (out, 48000.0, 9600);
+            check (std::abs (f - 880.0) < 30.0, "FX Pitch shifts the live input up an octave (" + String (f, 1) + " Hz)");
+        }
+        // 35. live granular
+        {
+            LiveRig rig; auto q = base; q.mode = gs::EngineMode::Granular; q.position = 0.05f; q.density = 40; q.sizeMs = 100; q.spray = 0;
+            auto out = rig.run (tone (440.0, 96000), q);
+            const double f = estimateFreq (out, 48000.0, 24000);
+            check (out.getRMSLevel (0, 24000, 72000) > 0.1f && std::abs (f - 440.0) < 15.0,
+                   "FX Granular makes a grain cloud from the live input (" + String (f, 1) + " Hz, level " + String (out.getRMSLevel (0, 24000, 72000), 2) + ")");
+        }
+        // 36. stutter: Trigger hits with Repeats 2 replay the first half of each cell
+        {
+            Random rnd (9);
+            AudioBuffer<float> in (2, 96000);
+            for (int i = 0; i < 96000; ++i) { const float x = rnd.nextFloat() - 0.5f; in.setSample (0, i, x); in.setSample (1, i, x); }
+            R::Modulator m; m.prepare (48000.0);
+            m.setTable (R::Trigger, R::flat (1.0f));
+            R::LaneRuntime tr; tr.on = true; tr.cycleBeats = 4.0; tr.gridSteps = 4; tr.depth = 2.0f;   // quarter-note cells, 2 repeats
+            const double bps = 120.0 / 60.0 / 48000.0;
+            LiveRig rig;
+            gs::Modulation mod; mod.triggerMode = true;
+            auto out = rig.run (in, base, [&] (int) { return mod; },
+                                [&] (int pos) { std::vector<int> v; m.collectTriggers (pos * bps, bps, 32, tr, 0.0f, v); return v; });
+            // cell = 24000 samples; the second half (12000..24000 of each cell) replays the first half
+            double se = 0, sx = 0;
+            for (int c = 1; c < 3; ++c)
+                for (int i = 12000 + 600; i < 24000; ++i)
+                {
+                    const int t = c * 24000 + i;
+                    const double e2 = out.getSample (0, t) - in.getSample (0, t - 12000);
+                    se += e2 * e2; sx += (double) in.getSample (0, t) * in.getSample (0, t);
+                }
+            check (10.0 * std::log10 (se / sx) < -60.0, "FX Trigger Repeats stutter: each repeat replays the start of its cell ("
+                   + String (10.0 * std::log10 (se / sx), 1) + " dB residual)");
+        }
+        // 37. Hold keeps playing the captured audio after the input stops
+        {
+            AudioBuffer<float> in = tone (440.0, 96000);
+            for (int i = 48000; i < 96000; ++i) { in.setSample (0, i, 0.0f); in.setSample (1, i, 0.0f); }
+            LiveRig rig;
+            auto out = rig.run (in, base, {}, {}, 47000);
+            check (out.getRMSLevel (0, 60000, 30000) > 0.2f, "FX Hold keeps playing the captured audio after the input goes silent (level "
+                   + String (out.getRMSLevel (0, 60000, 30000), 2) + ")");
+        }
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

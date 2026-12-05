@@ -77,6 +77,8 @@ namespace gsui
 
     private:
         void timerCallback() override;
+        void paintLive (juce::Graphics&, juce::Rectangle<float> area);
+        std::vector<std::pair<float, float>> livePeaks;
         float xToNorm (float x) const;
         float normToX (float n) const;
         juce::Rectangle<float> waveArea() const;
@@ -252,7 +254,8 @@ private:
     void showPresetMenu();
     void savePreset();
     juce::Label sampleLabel, statusLabel;
-    juce::ToggleButton keyTrack { "Key Track" }, originalPitchToggle { "Original Pitch" };
+    juce::ToggleButton keyTrack { "Key Track" }, originalPitchToggle { "Original Pitch" }, holdToggle { "Hold" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> holdAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> originalPitchAttachment;
     void updatePitchControls();
     juce::TooltipWindow tooltips { this, 600 };

@@ -3,8 +3,18 @@
 
 using namespace juce;
 
+AudioProcessor::BusesProperties GrainShaperProcessor::makeBuses()
+{
+   #if JucePlugin_IsSynth
+    return BusesProperties().withOutput ("Output", AudioChannelSet::stereo(), true);
+   #else
+    return BusesProperties().withInput ("Input", AudioChannelSet::stereo(), true)
+                                            .withOutput ("Output", AudioChannelSet::stereo(), true);
+   #endif
+}
+
 GrainShaperProcessor::GrainShaperProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", AudioChannelSet::stereo(), true)),
+    : AudioProcessor (makeBuses()),
       apvts (*this, nullptr, "STATE", createLayout())
 {
     for (int l = 0; l < gs::rhythm::NumLanes; ++l)
@@ -45,7 +55,9 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
                                                 fmt ([] (float v) { return String (roundToInt (v)) + " ms"; })));
     add (std::make_unique<AudioParameterBool> (ParameterID { PID::zeroSnap, 1 }, "Zero Snap", false));
     add (std::make_unique<AudioParameterBool> (ParameterID { PID::originalPitch, 1 }, "Original Pitch", false));
-    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::position, 1 }, "Position", NormalisableRange<float> (0, 1), 0.25f, pct));
+    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::mix, 1 }, "Mix", NormalisableRange<float> (0, 1), 1.0f, pct));
+    add (std::make_unique<AudioParameterBool> (ParameterID { PID::hold, 1 }, "Hold", false));
+    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::position, 1 }, "Position", NormalisableRange<float> (0, 1), isFX() ? 0.0f : 0.25f, pct));
     add (std::make_unique<AudioParameterChoice> (ParameterID { PID::scanMode, 1 }, "Scan", gs::scanModeNames(), 0));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::scanSpeed, 1 }, "Scan Speed", skewed (0.01f, 4.0f, 0.5f), 0.25f,
                                                 fmt ([] (float v) { return String (v, 2) + "x"; })));
@@ -77,7 +89,7 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::cutoff, 1 }, "Cutoff", skewed (20.0f, 20000.0f, 1200.0f), 8000.0f,
                                                 fmt ([] (float v) { return v < 1000 ? String (roundToInt (v)) + " Hz" : String (v / 1000.0f, 1) + " kHz"; })));
     add (std::make_unique<AudioParameterFloat> (ParameterID { PID::resonance, 1 }, "Resonance", NormalisableRange<float> (0, 1), 0.2f, pct));
-    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::volume, 1 }, "Volume", NormalisableRange<float> (-48, 6), -6.0f,
+    add (std::make_unique<AudioParameterFloat> (ParameterID { PID::volume, 1 }, "Volume", NormalisableRange<float> (-48, 6), isFX() ? 0.0f : -6.0f,
                                                 fmt ([] (float v) { return String (v, 1) + " dB"; })));
 
     // ---- rhythm
@@ -107,13 +119,37 @@ AudioProcessorValueTreeState::ParameterLayout GrainShaperProcessor::createLayout
 bool GrainShaperProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
     const auto out = l.getMainOutputChannelSet();
-    return out == AudioChannelSet::stereo() || out == AudioChannelSet::mono();
+    if (out != AudioChannelSet::stereo() && out != AudioChannelSet::mono()) return false;
+    if (isFX())
+    {
+        const auto in = l.getMainInputChannelSet();
+        return in == AudioChannelSet::stereo() || in == AudioChannelSet::mono();
+    }
+    return true;
 }
 
 void GrainShaperProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate, samplesPerBlock);
     modulator.prepare (sampleRate);
+    if (isFX())
+    {
+        // the "sample" is a 12-second ring buffer of the track's audio
+        ring = std::make_shared<gs::SampleData>();
+        ring->sampleRate = sampleRate;
+        ring->name = "Live input";
+        ring->audio.setSize (2, (int) (sampleRate * 12.0));
+        ring->audio.clear();
+        ringHead = 0.0;
+        holdHead = -1.0;
+        displayHead.store (0.0);
+        dryBuf.setSize (2, std::max (1, samplesPerBlock), false, true, false);
+        wetBuf.setSize (2, std::max (1, samplesPerBlock), false, true, false);
+        engine.setSample (ring);
+        engine.noteOn (60, 1.0f);
+        preparedRate.store (sampleRate);
+        return;
+    }
     if (std::abs (preparedRate.load() - sampleRate) > 0.01)
     {
         preparedRate.store (sampleRate);
@@ -171,6 +207,18 @@ gs::GrainParams GrainShaperProcessor::currentParams() const
 void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 {
     ScopedNoDenormals noDenormals;
+    const bool fx = isFX() && ring != nullptr;
+    if (fx)
+    {
+        // keep the track's audio (the dry signal and the effect's input)
+        const int n = buffer.getNumSamples();
+        if (dryBuf.getNumSamples() < n) { dryBuf.setSize (2, n, false, false, true); wetBuf.setSize (2, n, false, false, true); }
+        const int inCh = getTotalNumInputChannels();
+        for (int c = 0; c < 2; ++c)
+            dryBuf.copyFrom (c, 0, buffer, inCh > 1 ? c : 0, 0, n);
+        wetBuf.clear();
+        if (engine.activeVoices() == 0) engine.noteOn (60, 1.0f);
+    }
     buffer.clear();
 
     {
@@ -225,6 +273,16 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
     const bool snap = apvts.getRawParameterValue (PID::pitchSnap)->load() > 0.5f;
 
     auto params = baseParams;
+    const bool holding = fx && apvts.getRawParameterValue (PID::hold)->load() > 0.5f;
+    if (fx)
+    {
+        params.live = true;
+        params.liveWindow = kLiveWindowSeconds * sr;
+        params.attack = 0.001f; params.decay = 0.1f; params.sustain = 1.0f; params.release = 0.05f;
+        params.loop = true; params.zeroSnap = false;
+        if (holding && holdHead < 0.0) holdHead = ringHead - 1.0;
+        if (! holding) holdHead = -1.0;
+    }
     if (filterLaneOn && params.filter == gs::FilterType::Off)
         params.filter = gs::FilterType::LowPass; // a filter lane needs a filter to move
 
@@ -241,7 +299,29 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
             const auto mod = modulator.compute (beatAt (p), lanes, swing, snap, n);
             triggerOffsets.clear();
             modulator.collectTriggers (beatAt (p), beatsPerSample, n, lanes[gs::rhythm::Trigger], swing, triggerOffsets);
-            engine.render (buffer, p, n, params, mod, &triggerOffsets);
+            if (fx)
+            {
+                if (! holding)
+                {
+                    // write this slice of input into the ring, then let the engine read up to it
+                    const int len = ring->length();
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const float* src = dryBuf.getReadPointer (c, p);
+                        float* dst = ring->audio.getWritePointer (c);
+                        for (int i = 0; i < n; ++i) dst[(int) ((long long) (ringHead + i) % len)] = src[i];
+                    }
+                    params.liveHead = ringHead; params.liveHold = false;
+                    ringHead += n;
+                }
+                else
+                {
+                    params.liveHead = holdHead; params.liveHold = true;
+                }
+                engine.render (wetBuf, p, n, params, mod, &triggerOffsets);
+            }
+            else
+                engine.render (buffer, p, n, params, mod, &triggerOffsets);
         }
     };
 
@@ -277,11 +357,58 @@ void GrainShaperProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
     if (pos < numSamples)
         renderRange (pos, numSamples);
 
+    if (fx)
+    {
+        // Dry/Wet mix (ramped per block)
+        const float mixTarget = apvts.getRawParameterValue (PID::mix)->load();
+        const float m0 = lastMix < 0.0f ? mixTarget : lastMix;
+        lastMix = mixTarget;
+        for (int c = 0; c < buffer.getNumChannels(); ++c)
+        {
+            const int src = jmin (c, 1);
+            float* out = buffer.getWritePointer (c);
+            const float* dry = dryBuf.getReadPointer (src);
+            const float* wet = wetBuf.getReadPointer (src);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float m = m0 + (mixTarget - m0) * (float) (i + 1) / (float) numSamples;
+                out[i] = dry[i] * (1.0f - m) + wet[i] * m;
+            }
+        }
+        displayHead.store (holding ? holdHead : ringHead);
+    }
+
     internalBeat += numSamples * beatsPerSample;
     if (internalBeat > 1.0e6) internalBeat = std::fmod (internalBeat, 32.0);
 }
 
 //==============================================================================
+void GrainShaperProcessor::getLivePeaks (std::vector<std::pair<float, float>>& dest, int buckets) const
+{
+    dest.assign ((size_t) std::max (1, buckets), { 0.0f, 0.0f });
+    auto r = ring;
+    if (r == nullptr || r->length() == 0) return;
+    const int len = r->length();
+    const double head = displayHead.load();
+    const double window = kLiveWindowSeconds * r->sampleRate;
+    const float* L = r->audio.getReadPointer (0);
+    const float* R = r->audio.getReadPointer (1);
+    const int step = std::max (1, (int) (window / buckets / 32));   // sample a subset: enough for a display
+    for (int b = 0; b < buckets; ++b)
+    {
+        const double from = head - window + window * b / buckets, to = head - window + window * (b + 1) / buckets;
+        float lo = 0, hi = 0;
+        for (double x = from; x < to; x += step)
+        {
+            if (x < 0) continue;
+            const int idx = (int) ((long long) x % len);
+            const float v = 0.5f * (L[idx] + R[idx]);
+            lo = std::min (lo, v); hi = std::max (hi, v);
+        }
+        dest[(size_t) b] = { lo, hi };
+    }
+}
+
 gs::SamplePtr GrainShaperProcessor::makeEngineSample (const gs::SamplePtr& s, double rate)
 {
     if (s == nullptr || rate <= 0.0 || std::abs (s->sampleRate - rate) < 0.01)
@@ -296,6 +423,7 @@ gs::SamplePtr GrainShaperProcessor::makeEngineSample (const gs::SamplePtr& s, do
 
 void GrainShaperProcessor::setSampleInternal (gs::SamplePtr s)
 {
+    if (isFX()) return;   // the FX always plays the track's own audio
     auto converted = makeEngineSample (s, preparedRate.load());
     {
         const SpinLock::ScopedLockType lock (sampleLock);
@@ -351,7 +479,7 @@ std::unique_ptr<XmlElement> GrainShaperProcessor::createStateXml()
     auto state = apvts.copyState();
     state.setProperty ("presetName", presetName, nullptr);
     ValueTree sampleTree ("SAMPLE");
-    if (auto s = getSample())
+    if (auto s = isFX() ? gs::SamplePtr() : getSample())
     {
         sampleTree.setProperty ("name", s->name, nullptr);
         sampleTree.setProperty ("path", s->sourceFile.getFullPathName(), nullptr);

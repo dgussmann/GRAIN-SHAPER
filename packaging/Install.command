@@ -10,13 +10,15 @@ APP_DIR="$HOME/Applications"
 mkdir -p "$VST3_DIR" "$AU_DIR" "$APP_DIR"
 
 # Replace (never overwrite in place: macOS rejects a changed signed file it has already seen)
-rm -rf "$VST3_DIR/$NAME.vst3" "$AU_DIR/$NAME.component" "$APP_DIR/$NAME.app"
-cp -R "$NAME.vst3" "$VST3_DIR/"
-cp -R "$NAME.component" "$AU_DIR/"
+FX="Grain Shaper FX"
+rm -rf "$VST3_DIR/$NAME.vst3" "$AU_DIR/$NAME.component" "$APP_DIR/$NAME.app" "$VST3_DIR/$FX.vst3" "$AU_DIR/$FX.component"
+cp -R "$NAME.vst3" "$FX.vst3" "$VST3_DIR/"
+cp -R "$NAME.component" "$FX.component" "$AU_DIR/"
 cp -R "$NAME.app" "$APP_DIR/"
-xattr -dr com.apple.quarantine "$VST3_DIR/$NAME.vst3" "$AU_DIR/$NAME.component" "$APP_DIR/$NAME.app" 2>/dev/null || true
+xattr -dr com.apple.quarantine "$VST3_DIR/$NAME.vst3" "$AU_DIR/$NAME.component" "$APP_DIR/$NAME.app" \
+    "$VST3_DIR/$FX.vst3" "$AU_DIR/$FX.component" 2>/dev/null || true
 
 killall -9 AudioComponentRegistrar 2>/dev/null || true
 
 echo ""
-echo "Installed Grain Shaper (VST3, AU and standalone app). Quit and reopen your DAW to rescan."
+echo "Installed Grain Shaper (instrument) and Grain Shaper FX (audio effect). Quit and reopen your DAW to rescan."

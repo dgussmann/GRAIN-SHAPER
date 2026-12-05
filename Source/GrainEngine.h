@@ -53,6 +53,12 @@ namespace gs
         float loopXfadeMs = 10.0f;    // Sampler mode loop crossfade
         bool zeroSnap = false;        // Sampler mode: snap start and loop points to zero crossings
         bool originalPitch = false;   // always play at the sample's own pitch (keys, Pitch knobs, Detune, Pitch lane ignored)
+
+        // --- Live input (Grain Shaper FX): the "sample" is a ring buffer of the track's audio
+        bool live = false;
+        double liveHead = 0.0;        // absolute frame number of this block's first input frame (already written)
+        double liveWindow = 0.0;      // frames of history that Position and Spray span
+        bool liveHold = false;        // Hold: the buffer is frozen at liveHead
     };
 
     /** Modulation from the rhythm lanes (checkpoint 2+). Neutral values = no change. */
@@ -134,9 +140,12 @@ namespace gs
             float noteSemis = 0.0f;            // random pitch picked once per note
             bool finished = false;             // one-shot reached the end of the region
             double displayPos = -1.0;
+            double repeatStart = 0.0;          // FX: where the current Trigger cell began (stutter)
+            bool inRepeat = false;
             std::array<Grain, kMaxGrainsPerVoice> grains;
         };
 
+        void renderLiveSamplerVoice (Voice&, const GrainParams&, const Modulation&, const std::vector<int>*, int numSamples, double lo, double hi);
         void renderSamplerVoice (Voice&, const GrainParams&, const Modulation&, const std::vector<int>*, int numSamples, double lo, double hi);
         void ghostify (Voice& v);
         float ghostGain (Voice& v) noexcept;
@@ -154,6 +163,7 @@ namespace gs
         juce::dsp::StateVariableTPTFilter<float> filter;
         FilterType lastFilter = FilterType::Off;
         float lastGain = -1.0f;
+        double liveNow = 0.0;         // FX: newest readable input frame for the sample being rendered
         float volSm = -1.0f;          // smoothed Volume-lane gain
         float cutoffLogSm = -100.0f;  // smoothed filter cutoff (log2 Hz)
         float lastCutoffSet = -100.0f;

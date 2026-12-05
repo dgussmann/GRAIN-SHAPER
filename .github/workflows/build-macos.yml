@@ -33,6 +33,9 @@ jobs:
           cp -R "$ART"/VST3/*.vst3 "$DIST/"
           cp -R "$ART"/AU/*.component "$DIST/"
           cp -R "$ART"/Standalone/*.app "$DIST/"
+          FX="build/GrainShaperFX_artefacts/Release"
+          cp -R "$FX"/VST3/*.vst3 "$DIST/"
+          cp -R "$FX"/AU/*.component "$DIST/"
           for b in "$DIST"/*.vst3 "$DIST"/*.component "$DIST"/*.app; do
             codesign --force --deep --sign - "$b"
           done
@@ -40,7 +43,7 @@ jobs:
           cp packaging/HOW-TO-INSTALL.txt "$DIST/"
           chmod +x "$DIST/Install.command"
           ls "$DIST"
-          file "$DIST/Grain Shaper.vst3/Contents/MacOS/Grain Shaper"
+          file "$DIST/Grain Shaper.vst3/Contents/MacOS/Grain Shaper" "$DIST/Grain Shaper FX.vst3/Contents/MacOS/Grain Shaper FX"
           (cd dist && ditto -c -k --keepParent "Grain Shaper" "Grain-Shaper-macOS-arm64.zip")
 
       - name: Validate Audio Unit
@@ -51,6 +54,7 @@ jobs:
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 3
           auval -v aumu Grsh Dgsm | tail -3
+          auval -v aufx Grfx Dgsm | tail -3
 
       - uses: actions/upload-artifact@v4
         with:

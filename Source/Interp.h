@@ -43,16 +43,16 @@ namespace gs
         const float* R;
         int len;
 
-        inline int wrap (int i) const noexcept
+        inline int wrap (long long i) const noexcept
         {
-            i %= len;
-            return i < 0 ? i + len : i;
+            i %= (long long) len;
+            return (int) (i < 0 ? i + len : i);
         }
 
         inline void linear (double pos, float& l, float& r) const noexcept
         {
             const double fl = std::floor (pos);
-            const int i0 = wrap ((int) fl), i1 = wrap ((int) fl + 1);
+            const int i0 = wrap ((long long) fl), i1 = wrap ((long long) fl + 1);
             const float f = (float) (pos - fl);
             l = L[i0] + f * (L[i1] - L[i0]);
             r = R[i0] + f * (R[i1] - R[i0]);
@@ -62,7 +62,7 @@ namespace gs
         inline void lagrange6 (double pos, float& l, float& r) const noexcept
         {
             const double fl = std::floor (pos);
-            const int i = (int) fl;
+            const long long i = (long long) fl;
             const float x = (float) (pos - fl);
             if (x == 0.0f) { const int j = wrap (i); l = L[j]; r = R[j]; return; }
             // weights for points at -2..3
@@ -87,15 +87,16 @@ namespace gs
         inline void sinc (const SincBank& bank, int cutoffIdx, double pos, float& l, float& r) const noexcept
         {
             const double fl = std::floor (pos);
-            const int i = (int) fl;
+            const long long i = (long long) fl;
             const double frac = pos - fl;
             if (frac == 0.0 && cutoffIdx == 0) { const int j = wrap (i); l = L[j]; r = R[j]; return; }
             float k[64];
             bank.kernel (cutoffIdx, frac, k);
-            const int n = bank.taps(), first = i - bank.half() + 1;
+            const int n = bank.taps();
+            const long long first = i - bank.half() + 1;
             float sl = 0, sr = 0;
             if (first >= 0 && first + n <= len)
-                for (int t = 0; t < n; ++t) { sl += k[t] * L[first + t]; sr += k[t] * R[first + t]; }
+                for (int t = 0; t < n; ++t) { sl += k[t] * L[(int) first + t]; sr += k[t] * R[(int) first + t]; }
             else
                 for (int t = 0; t < n; ++t) { const int j = wrap (first + t); sl += k[t] * L[j]; sr += k[t] * R[j]; }
             l = sl; r = sr;

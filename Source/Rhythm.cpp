@@ -860,7 +860,7 @@ namespace gs::rhythm
                 lastTriggerSlot = slot;
                 const int cell = (int) (sub / repeats);
                 if (lookup (Trigger, ((float) cell + 0.5f) / (float) nSteps) > 0.5f)
-                    out.push_back (i);
+                    out.push_back (sub % repeats == 0 ? i : -(i + 1));   // repeats inside a cell are marked negative
             }
         }
     }

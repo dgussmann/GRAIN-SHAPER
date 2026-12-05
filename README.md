@@ -1,5 +1,10 @@
 # Grain Shaper
 
+Two plug-ins from one codebase:
+- **Grain Shaper** - instrument (MIDI tracks): play a loaded sample as grains or as a sampler.
+- **Grain Shaper FX** - audio effect (audio tracks, or after an instrument on a MIDI track): the same engine and
+  rhythm lanes applied live to the track's own sound (12 s input buffer, Position = how far back, Hold, Dry/Wet Mix).
+
 Granular sampler instrument (VST3 / AU / Standalone, Apple Silicon) with a ShaperBox-style rhythm editor.
 
 Drag a sample onto the waveform (or click **Load Sample**) and play it from MIDI. The sample is embedded in your

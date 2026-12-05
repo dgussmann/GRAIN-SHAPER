@@ -125,7 +125,8 @@ namespace gs::rhythm
         Modulation compute (double beat, const std::array<LaneRuntime, NumLanes>& lanes,
                             float swing, bool pitchSnap, int samples);
 
-        /** Audio thread: sample offsets (0..samples-1) where the Trigger lane fires a grain. */
+        /** Audio thread: sample offsets (0..samples-1) where the Trigger lane fires. A hit that starts a
+            new cell is stored as its offset; a Repeats hit inside a cell as -(offset + 1). */
         void collectTriggers (double beat, double beatsPerSample, int samples, const LaneRuntime& trig,
                               float swing, std::vector<int>& out);
 

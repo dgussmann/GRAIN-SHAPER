@@ -19,6 +19,7 @@ FetchContent_MakeAvailable(JUCE)
 
 set(GS_CORE_SOURCES Source/SampleData.cpp Source/GrainEngine.cpp Source/Rhythm.cpp Source/Interp.cpp)
 
+# --- Grain Shaper: the instrument (MIDI tracks, plays a loaded sample)
 juce_add_plugin(GrainShaper
     PRODUCT_NAME "Grain Shaper"
     COMPANY_NAME "dgussmann"
@@ -35,21 +36,44 @@ juce_add_plugin(GrainShaper
     VST3_CATEGORIES Instrument Synth
     AU_MAIN_TYPE kAudioUnitType_MusicDevice)
 
-target_sources(GrainShaper PRIVATE
-    ${GS_CORE_SOURCES}
-    Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp
-    Source/RhythmView.cpp)
+option(GS_FX_STANDALONE "Also build Grain Shaper FX as a standalone app (local testing)" OFF)
+set(GS_FX_FORMATS VST3 AU)
+if(GS_FX_STANDALONE)
+    list(APPEND GS_FX_FORMATS Standalone)
+endif()
 
-target_compile_definitions(GrainShaper PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_USE_MP3AUDIOFORMAT=1
-    JUCE_VST3_CAN_REPLACE_VST2=0)
+# --- Grain Shaper FX: the audio effect (audio or MIDI tracks, processes the track's own sound)
+juce_add_plugin(GrainShaperFX
+    PRODUCT_NAME "Grain Shaper FX"
+    COMPANY_NAME "dgussmann"
+    BUNDLE_ID com.dgussmann.grainshaperfx
+    PLUGIN_MANUFACTURER_CODE Dgsm
+    PLUGIN_CODE Grfx
+    FORMATS ${GS_FX_FORMATS}
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Fx
+    AU_MAIN_TYPE kAudioUnitType_Effect)
 
-target_link_libraries(GrainShaper
-    PRIVATE juce::juce_audio_utils juce::juce_dsp
-    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+foreach(target GrainShaper GrainShaperFX)
+    target_sources(${target} PRIVATE
+        ${GS_CORE_SOURCES}
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp
+        Source/RhythmView.cpp)
+    target_compile_definitions(${target} PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_USE_MP3AUDIOFORMAT=1
+        JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(${target}
+        PRIVATE juce::juce_audio_utils juce::juce_dsp
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+endforeach()
 
 if(GS_BUILD_TESTS)
     juce_add_console_app(GrainShaperTests PRODUCT_NAME "GrainShaperTests")

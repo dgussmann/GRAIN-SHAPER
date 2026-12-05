@@ -2,6 +2,9 @@
 
 namespace gs
 {
+    // Trigger offsets: a Repeats hit inside a cell is stored as -(offset + 1)
+    static inline int trigOffset (int t) noexcept { return t >= 0 ? t : -t - 1; }
+
     juce::StringArray scanModeNames() { return { "Freeze", "Forward", "Backward", "Ping-Pong" }; }
     juce::StringArray windowNames()   { return { "Smooth", "Tukey", "Triangle", "Hard" }; }
     juce::StringArray filterNames()   { return { "Off", "Low-pass", "High-pass", "Band-pass" }; }
@@ -180,6 +183,13 @@ namespace gs
             while (centre >= hi) centre -= regionLen;
         }
 
+        if (p.live)
+        {
+            // never read input that hasn't arrived yet: the whole grain must stay behind the newest frame
+            const double newest = liveNow - std::abs (ratio) * length * 0.5 - std::max (0.0, std::abs (ratio) - 1.0) * length - 2.0;
+            if (centre > newest) centre = newest;
+        }
+
         g->active = true;
         g->length = length;
         g->age = 0;
@@ -332,9 +342,9 @@ namespace gs
 
             // Trigger lane: restart the sample on each hit (crossfaded, or faded in after a finished one-shot)
             if (mod.triggerMode && triggers != nullptr)
-                while (ti < triggers->size() && (*triggers)[ti] <= i)
+                while (ti < triggers->size() && trigOffset ((*triggers)[ti]) <= i)
                 {
-                    if ((*triggers)[ti] == i)
+                    if (trigOffset ((*triggers)[ti]) == i)
                     {
                         beginFade (v.playA + offset, v.playB + offset, jumpFade, v.finished);
                         v.playA = v.playB = startFrame;
@@ -411,6 +421,177 @@ namespace gs
         v.displayPos = wrapRegion (v.playA + offset);
     }
 
+    //==============================================================================
+    // Live input (FX), Sampler mode: the track's audio passes through, shaped by the lanes.
+    //  Position = delay (0 = no delay); the Position lane jumps back in time; Pitch shifts like a
+    //  delay-line pitch shifter (crossfaded jumps keep the read point behind the input); Trigger
+    //  Repeats stutter: each repeat replays the audio from the start of its cell; Hold loops the frozen buffer.
+    void GrainEngine::renderLiveSamplerVoice (Voice& v, const GrainParams& p, const Modulation& mod,
+                                              const std::vector<int>* triggers, int numSamples, double lo, double hi)
+    {
+        const int ringLen = sample->length();
+        const StereoReader rd { sample->audio.getReadPointer (0), sample->audio.getReadPointer (1), ringLen };
+        const double window = hi - lo;
+        const double delay = juce::jlimit (0.0, 1.0, (double) p.position) * window;
+        const double maxHistory = ringLen - numSamples - hostRate * 0.1;
+
+        const float semis = p.originalPitch ? 0.0f : p.pitch + p.fine * 0.01f + mod.pitch;
+        const double base = std::pow (2.0, semis / 12.0);
+        const bool two = p.detune > 0.01f && ! p.originalPitch;
+        const double rA = base * (two ? std::pow (2.0, p.detune / 2400.0) : 1.0);
+        const double rB = base * std::pow (2.0, -p.detune / 2400.0);
+        const bool reversed = p.reverse >= 0.5f;
+        const double dir = reversed ? -1.0 : 1.0;
+        const int cut = sincBest().cutoffIndexFor (std::max (rA, rB));
+        auto read = [&rd, &p, cut] (double pos, float& l, float& r)
+        {
+            switch (p.quality)
+            {
+                case Quality::Normal: rd.linear (pos, l, r); break;
+                case Quality::High:   rd.lagrange6 (pos, l, r); break;
+                case Quality::Best:   rd.sinc (sincBest(), cut, pos, l, r); break;
+            }
+        };
+
+        const double startHead = p.liveHead;
+        if (v.playA < 0.0)
+        {
+            v.playA = v.playB = startHead - delay;
+            v.repeatStart = v.playA;
+            v.inRepeat = false;
+            v.fadeLeft = 0;
+            v.lastOffset = (double) mod.position * window;
+        }
+
+        // pan (slew-limited) and layer gains
+        const float declickSamples = std::max (1.0f, p.declickMs * 0.001f * (float) hostRate);
+        if (! v.panInit) { v.panSm = mod.pan; v.panInit = true; }
+        const float panStep = 2.0f / declickSamples;
+        float aL = 1, aR = 1, bL = 1, bR = 1;
+        auto updatePan = [&]
+        {
+            auto gains = [] (float pan, float& gl, float& gr)
+            {
+                const float a = (juce::jlimit (-1.0f, 1.0f, pan) + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+                gl = std::cos (a) * juce::MathConstants<float>::sqrt2;
+                gr = std::sin (a) * juce::MathConstants<float>::sqrt2;
+            };
+            gains (v.panSm - (two ? p.panSpread * 0.5f : 0.0f), aL, aR);
+            gains (v.panSm + p.panSpread * 0.5f, bL, bR);
+        };
+        updatePan();
+        const float layerGain = two ? 0.7071f : 1.0f;
+
+        auto beginFade = [&v] (double fromA, double fromB, int length)
+        {
+            v.fadeA = fromA; v.fadeB = fromB;
+            v.fadeLen = std::max (1, length); v.fadeLeft = v.fadeLen;
+            v.fadeOldSilent = false;
+        };
+        const int jumpFade = std::max (16, (int) (hostRate * 0.005));
+        const double shiftWindow = hostRate * 0.08 * std::max (1.0, std::max (std::abs (rA), std::abs (rB)));
+        const int shiftFade = std::max (16, (int) (hostRate * 0.02));
+        const double holdLoop = std::max (delay, hostRate * 0.25);
+
+        // Position lane: an extra delay (values below the centre go further back in time)
+        const double offTarget = (double) mod.position * window;
+        if (std::abs (offTarget - v.lastOffset) > 0.5)
+        {
+            const double now0 = startHead;
+            beginFade (std::min (v.playA + v.lastOffset, now0), std::min (v.playB + v.lastOffset, now0), jumpFade);
+            v.lastOffset = offTarget;
+        }
+        const double offset = v.lastOffset;
+
+        size_t ti = 0;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const double now = p.liveHold ? startHead : startHead + i;   // newest readable frame
+
+            if (mod.triggerMode && triggers != nullptr)
+                while (ti < triggers->size() && trigOffset ((*triggers)[ti]) <= i)
+                {
+                    const int t = (*triggers)[ti];
+                    if (trigOffset (t) == i)
+                    {
+                        if (t >= 0)                                                          // a new cell begins here
+                        {
+                            if (v.inRepeat)                                                  // back to the live input
+                            {
+                                beginFade (std::min (v.playA + offset, now), std::min (v.playB + offset, now), jumpFade);
+                                v.playA = v.playB = now - delay;
+                            }
+                            v.repeatStart = v.playA;
+                            v.inRepeat = false;
+                        }
+                        else
+                        {
+                            beginFade (std::min (v.playA + offset, now), std::min (v.playB + offset, now), jumpFade);
+                            v.playA = v.playB = v.repeatStart;                                 // replay the cell's start
+                            v.inRepeat = true;
+                        }
+                        ++grainsStarted;
+                    }
+                    ++ti;
+                }
+
+            if (std::abs (v.panSm - mod.pan) > 1.0e-6f)
+            {
+                v.panSm += juce::jlimit (-panStep, panStep, mod.pan - v.panSm);
+                updatePan();
+            }
+
+            const float env = v.env.getNextSample() * v.velocity * ghostGain (v);
+            float l = 0.0f, r = 0.0f, sl, sr;
+            read (std::min (v.playA + offset, now), sl, sr);
+            l += sl * aL * layerGain; r += sr * aR * layerGain;
+            if (two)
+            {
+                read (std::min (v.playB + offset, now), sl, sr);
+                l += sl * bL * layerGain; r += sr * bR * layerGain;
+            }
+            if (v.fadeLeft > 0)
+            {
+                const float w = (float) v.fadeLeft / (float) v.fadeLen;
+                const float gOld = std::sin (juce::MathConstants<float>::halfPi * w);
+                const float gNew = std::cos (juce::MathConstants<float>::halfPi * w);
+                float fl, fr;
+                read (std::min (v.fadeA, now), sl, sr);
+                fl = sl * aL * layerGain; fr = sr * aR * layerGain;
+                if (two) { read (std::min (v.fadeB, now), sl, sr); fl += sl * bL * layerGain; fr += sr * bR * layerGain; }
+                l = l * gNew + fl * gOld;
+                r = r * gNew + fr * gOld;
+                v.fadeA += rA * dir; v.fadeB += rB * dir;
+                --v.fadeLeft;
+            }
+            scratch.addSample (0, i, l * env);
+            scratch.addSample (1, i, r * env);
+
+            v.playA += rA * dir;
+            v.playB += rB * dir;
+
+            // keep the read point inside the available history (crossfaded jumps, like a delay-line pitch shifter)
+            const double next = p.liveHold ? startHead : now + 1.0;
+            const double ahead = v.playA - next;                       // > 0: would read input that hasn't arrived
+            const double behind = (next - v.playA) - delay;            // how far it has fallen behind the target delay
+            const double jumpBack = p.liveHold ? holdLoop : shiftWindow;
+            if (ahead > 0.0)
+            {
+                beginFade (v.playA + offset, v.playB + offset, shiftFade);
+                v.playA -= jumpBack;
+                v.playB = v.playA;
+            }
+            else if ((! v.inRepeat && ! p.liveHold && behind > shiftWindow) || (next - v.playA) > maxHistory
+                     || (p.liveHold && (next - v.playA) > holdLoop + shiftWindow))
+            {
+                beginFade (v.playA + offset, v.playB + offset, shiftFade);
+                v.playA += p.liveHold ? holdLoop : shiftWindow;
+                v.playB = v.playA;
+            }
+        }
+        v.displayPos = std::min (v.playA + offset, p.liveHold ? startHead : startHead + numSamples);
+    }
+
     void GrainEngine::render (juce::AudioBuffer<float>& out, int start, int numSamples, const GrainParams& p,
                               const Modulation& mod, const std::vector<int>* triggers)
     {
@@ -427,8 +608,11 @@ namespace gs
         const float* srcR = data.getReadPointer (1);
         const StereoReader reader { srcL, srcR, sampleLen };
 
-        const double lo = juce::jlimit (0.0, 1.0, (double) std::min (p.regionStart, p.regionEnd)) * (sampleLen - 1);
-        const double hi = std::max (lo + 16.0, juce::jlimit (0.0, 1.0, (double) std::max (p.regionStart, p.regionEnd)) * (sampleLen - 1));
+        // Live input: the region is the last `liveWindow` frames before the newest input frame
+        const double lo = p.live ? p.liveHead - p.liveWindow
+                                 : juce::jlimit (0.0, 1.0, (double) std::min (p.regionStart, p.regionEnd)) * (sampleLen - 1);
+        const double hi = p.live ? p.liveHead
+                                 : std::max (lo + 16.0, juce::jlimit (0.0, 1.0, (double) std::max (p.regionStart, p.regionEnd)) * (sampleLen - 1));
         const double regionLen = hi - lo;
 
         const double density = std::max (0.2, (double) p.density * mod.density);
@@ -438,7 +622,9 @@ namespace gs
         const float grainGain = 1.0f / std::sqrt (overlap);
 
         const double fileStep = sample->sampleRate / hostRate; // scan moves in file frames per output sample
-        const double posFrames = lo + juce::jlimit (0.0, 1.0, (double) p.position) * regionLen;
+        // Live: Position = how far back in time (0 = now)
+        const double posFrames = p.live ? hi - juce::jlimit (0.0, 1.0, (double) p.position) * regionLen
+                                        : lo + juce::jlimit (0.0, 1.0, (double) p.position) * regionLen;
 
         juce::ADSR::Parameters envParams { std::max (0.001f, p.attack), std::max (0.001f, p.decay), p.sustain, std::max (0.005f, p.release) };
 
@@ -456,7 +642,11 @@ namespace gs
                 v.scanPos = posFrames;
 
             triggerIndex = 0;
-            if (p.mode == EngineMode::Sampler)
+            if (p.mode == EngineMode::Sampler && p.live)
+            {
+                renderLiveSamplerVoice (v, p, mod, triggers, numSamples, lo, hi);
+            }
+            else if (p.mode == EngineMode::Sampler)
             {
                 renderSamplerVoice (v, p, mod, triggers, numSamples, lo, hi);
             }
@@ -464,9 +654,10 @@ namespace gs
             for (int i = 0; i < numSamples; ++i)
             {
                 // --- scanning playhead
+                liveNow = p.liveHold ? p.liveHead : p.liveHead + i;
                 switch (p.scanMode)
                 {
-                    case ScanMode::Freeze:   v.scanPos = posFrames; break;
+                    case ScanMode::Freeze:   v.scanPos = posFrames + (p.live && ! p.liveHold ? (double) i : 0.0); break;
                     case ScanMode::Forward:  v.scanPos += fileStep * p.scanSpeed; break;
                     case ScanMode::Backward: v.scanPos -= fileStep * p.scanSpeed; break;
                     case ScanMode::PingPong: v.scanPos += fileStep * p.scanSpeed * v.scanDir; break;
@@ -485,9 +676,9 @@ namespace gs
                 // --- spawn grains (free-running, or on rhythm trigger hits)
                 if (mod.triggerMode)
                 {
-                    while (triggers != nullptr && triggerIndex < triggers->size() && (*triggers)[triggerIndex] <= i)
+                    while (triggers != nullptr && triggerIndex < triggers->size() && trigOffset ((*triggers)[triggerIndex]) <= i)
                     {
-                        if ((*triggers)[triggerIndex] == i)
+                        if (trigOffset ((*triggers)[triggerIndex]) == i)
                             startGrain (v, p, mod, lo, hi);
                         ++triggerIndex;
                     }
@@ -542,9 +733,14 @@ namespace gs
             {
                 newestVoiceOrder = (int) v.order;
                 double ph = p.mode == EngineMode::Sampler ? v.displayPos : v.scanPos + (double) mod.position * regionLen;
-                while (ph >= hi) ph -= regionLen;
-                while (ph < lo)  ph += regionLen;
-                newestPlayhead = (float) (ph / sampleLen);
+                if (p.live)
+                    newestPlayhead = (float) juce::jlimit (0.0, 1.0, (ph - lo) / regionLen);
+                else
+                {
+                    while (ph >= hi) ph -= regionLen;
+                    while (ph < lo)  ph += regionLen;
+                    newestPlayhead = (float) (ph / sampleLen);
+                }
             }
         }
 
@@ -625,10 +821,16 @@ namespace gs
             for (auto& g : v.grains)
             {
                 if (! g.active || n >= kDots) continue;
-                double rp = g.pos;
-                while (rp < 0.0) rp += sampleLen;
-                while (rp >= sampleLen) rp -= sampleLen;
-                dots[(size_t) n * 3 + 0].store ((float) (rp / sampleLen), std::memory_order_relaxed);
+                double norm;
+                if (p.live) norm = juce::jlimit (0.0, 1.0, (g.pos - lo) / regionLen);   // oldest left .. now right
+                else
+                {
+                    double rp = g.pos;
+                    while (rp < 0.0) rp += sampleLen;
+                    while (rp >= sampleLen) rp -= sampleLen;
+                    norm = rp / sampleLen;
+                }
+                dots[(size_t) n * 3 + 0].store ((float) norm, std::memory_order_relaxed);
                 dots[(size_t) n * 3 + 1].store ((float) g.age / (float) g.length, std::memory_order_relaxed);
                 dots[(size_t) n * 3 + 2].store ((g.gainR - g.gainL) / juce::MathConstants<float>::sqrt2, std::memory_order_relaxed);
                 ++n;

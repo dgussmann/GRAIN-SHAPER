@@ -148,6 +148,7 @@ void WaveformView::paint (Graphics& g)
     g.drawRoundedRectangle (bounds.reduced (0.5f), 8.0f, dragHover ? 2.0f : 1.0f);
 
     auto area = waveArea();
+    if (GrainShaperProcessor::isFX()) { paintLive (g, area); return; }
     auto sample = proc.getSample();
     if (sample == nullptr || sample->peaks.empty())
     {
@@ -235,8 +236,71 @@ void WaveformView::paint (Graphics& g)
     g.drawText (String (sample->seconds(), 2) + " s", area.removeFromBottom (14), Justification::bottomRight);
 }
 
+void WaveformView::paintLive (Graphics& g, Rectangle<float> area)
+{
+    // the last few seconds of the track's audio, scrolling: oldest on the left, "now" on the right
+    const int w = std::max (1, (int) area.getWidth());
+    proc.getLivePeaks (livePeaks, w);
+    const float mid = area.getCentreY(), half = area.getHeight() * 0.46f;
+    float peak = 0.0f;
+    for (int px = 0; px < w; ++px)
+    {
+        const auto [lo, hi] = livePeaks[(size_t) px];
+        peak = std::max (peak, std::max (-lo, hi));
+        g.setColour (Pal::accent2.withAlpha (0.65f));
+        g.drawVerticalLine ((int) area.getX() + px, mid - hi * half, mid - lo * half + 1.0f);
+    }
+    const bool holding = proc.apvts.getRawParameterValue (PID::hold)->load() > 0.5f;
+    if (peak < 0.0005f)
+    {
+        g.setColour (Pal::dim);
+        g.setFont (FontOptions (16.0f));
+        g.drawText ("Waiting for audio from this track... (put Grain Shaper FX after the sound you want to shape)",
+                    area, Justification::centred);
+    }
+
+    // Position = how far back (0 = now, at the right edge)
+    const float pos = proc.apvts.getRawParameterValue (PID::position)->load();
+    const float spray = proc.apvts.getRawParameterValue (PID::spray)->load();
+    const bool sampler = proc.apvts.getRawParameterValue (PID::engineMode)->load() > 0.5f;
+    const float px = normToX (1.0f - pos);
+    if (! sampler)
+    {
+        g.setColour (Pal::accent.withAlpha (0.10f));
+        const float sw = spray * area.getWidth();
+        g.fillRect (Rectangle<float> (px - sw * 0.5f, area.getY(), sw, area.getHeight()));
+    }
+    g.setColour (Pal::accent);
+    g.drawLine (px, area.getY(), px, area.getBottom(), 2.0f);
+
+    for (int i = 0; i < numDots; ++i)
+    {
+        const auto& d = dots[(size_t) i];
+        const float gx = normToX (d.samplePos);
+        const float gy = mid - d.pan * half * 0.85f;
+        const float env = std::sin (MathConstants<float>::pi * jlimit (0.0f, 1.0f, d.life));
+        const float r = 2.5f + 4.5f * env;
+        g.setColour (Pal::accent.withAlpha (0.25f + 0.65f * env));
+        g.fillEllipse (gx - r, gy - r, r * 2, r * 2);
+    }
+    if (sampler && playhead >= 0.0f)
+    {
+        g.setColour (Pal::text.withAlpha (0.6f));
+        const float hx = normToX (playhead);
+        g.drawLine (hx, area.getY(), hx, area.getBottom(), 1.0f);
+    }
+
+    g.setColour (Pal::dim);
+    g.setFont (FontOptions (12.0f));
+    auto labels = area.removeFromBottom (14);
+    g.drawText (String (GrainShaperProcessor::kLiveWindowSeconds, 0) + " s ago", labels, Justification::bottomLeft);
+    g.setColour (holding ? Pal::accent2 : Pal::dim);
+    g.drawText (holding ? "HOLD" : "now", labels, Justification::bottomRight);
+}
+
 WaveformView::Drag WaveformView::hitDrag (float x) const
 {
+    if (GrainShaperProcessor::isFX()) return Drag::Position;
     float rs = proc.apvts.getRawParameterValue (PID::regionStart)->load();
     float re = proc.apvts.getRawParameterValue (PID::regionEnd)->load();
     if (std::abs (x - normToX (rs)) < 8) return Drag::Start;
@@ -246,6 +310,7 @@ WaveformView::Drag WaveformView::hitDrag (float x) const
 
 void WaveformView::mouseMove (const MouseEvent& e)
 {
+    if (GrainShaperProcessor::isFX()) { setMouseCursor (MouseCursor::PointingHandCursor); return; }
     const auto d = proc.getSample() ? hitDrag (e.position.x) : Drag::None;
     setMouseCursor (d == Drag::Start || d == Drag::End ? MouseCursor::LeftRightResizeCursor
                     : d == Drag::Position ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor);
@@ -266,6 +331,13 @@ void WaveformView::endGesture (const char* id)   { if (auto* p = proc.apvts.getP
 
 void WaveformView::mouseDown (const MouseEvent& e)
 {
+    if (GrainShaperProcessor::isFX())
+    {
+        dragging = Drag::Position;
+        beginGesture (PID::position);
+        mouseDrag (e);
+        return;
+    }
     if (proc.getSample() == nullptr) return;
     dragging = hitDrag (e.position.x);
     beginGesture (dragParam ((int) dragging));
@@ -276,6 +348,7 @@ void WaveformView::mouseDrag (const MouseEvent& e)
 {
     if (dragging == Drag::None) return;
     const float n = xToNorm (e.position.x);
+    if (GrainShaperProcessor::isFX()) { setParam (PID::position, 1.0f - n); return; }   // right edge = now
     const float rs = proc.apvts.getRawParameterValue (PID::regionStart)->load();
     const float re = proc.apvts.getRawParameterValue (PID::regionEnd)->load();
     if (dragging == Drag::Start)      setParam (PID::regionStart, jmin (n, re - 0.002f));
@@ -396,6 +469,19 @@ GrainShaperEditor::GrainShaperEditor (GrainShaperProcessor& p)
     addAndMakeVisible (keyTrack);
     keyTrackAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::keyTrack, keyTrack);
     addAndMakeVisible (originalPitchToggle);
+    holdToggle.setTooltip ("Hold: freeze the last few seconds of the track's audio and keep playing it");
+    holdAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::hold, holdToggle);
+    knob (PID::mix, "Mix");
+    if (GrainShaperProcessor::isFX())
+    {
+        addAndMakeVisible (holdToggle);
+        loadButton.setVisible (false);
+        keyboard.setVisible (false);
+        keyTrack.setVisible (false);
+        for (auto* id : { PID::attack, PID::decay, PID::sustain, PID::release })
+            if (auto* c = byId[id]) c->setVisible (false);
+    }
+    else if (auto* c = byId[PID::mix]) c->setVisible (false);
     originalPitchToggle.setTooltip ("Always play the sample at its original pitch: keys, Pitch, Fine, Random, Detune and the Pitch lane are ignored");
     originalPitchAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PID::originalPitch, originalPitchToggle);
     originalPitchToggle.onClick = [this] { updatePitchControls(); };
@@ -450,10 +536,11 @@ void GrainShaperEditor::updateModeControls()
 {
     updatePitchControls();
     const bool sampler = modeBox.getSelectedItemIndex() == 1;
-    loopToggle.setVisible (sampler);
-    scrubBox.setVisible (sampler);
-    xfadeSlider.setVisible (sampler);
-    snapToggle.setVisible (sampler);
+    const bool fx = GrainShaperProcessor::isFX();
+    loopToggle.setVisible (sampler && ! fx);
+    scrubBox.setVisible (sampler && ! fx);
+    xfadeSlider.setVisible (sampler && ! fx);
+    snapToggle.setVisible (sampler && ! fx);
     // switching to Sampler by hand: if the level and attack are still at their defaults,
     // make playback transparent (0 dB, 1 ms attack keeps transients)
     const int idx = modeBox.getSelectedItemIndex();
@@ -543,7 +630,7 @@ void GrainShaperEditor::showPresetMenu()
     menu.addItem (901, "Show presets folder");
     menu.addSeparator();
     menu.addItem (902, "Reset to Init (keep sample)");
-    menu.addItem (903, "Reset to Init and clear sample");
+    if (! GrainShaperProcessor::isFX()) menu.addItem (903, "Reset to Init and clear sample");
     menu.showMenuAsync (PopupMenu::Options().withTargetComponent (presetButton), [this, files] (int r)
     {
         if (r <= 0) return;
@@ -573,7 +660,9 @@ void GrainShaperEditor::showPresetMenu()
 
 void GrainShaperEditor::savePreset()
 {
-    auto* w = new AlertWindow ("Save Preset", "Saves the sample, every knob and the whole rhythm.\nName:", MessageBoxIconType::NoIcon, this);
+    auto* w = new AlertWindow ("Save Preset", GrainShaperProcessor::isFX() ? "Saves every knob and the whole rhythm.\nName:"
+                                                                           : "Saves the sample, every knob and the whole rhythm.\nName:",
+                               MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("name", proc.getPresetName() == "Init" ? String ("My Preset") : proc.getPresetName());
     w->addButton ("Save", 1, KeyPress (KeyPress::returnKey));
     w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
@@ -590,7 +679,9 @@ void GrainShaperEditor::savePreset()
 void GrainShaperEditor::updateSampleLabel()
 {
     presetButton.setButtonText (proc.getPresetName() + String::fromUTF8 ("  \xe2\x96\xbe"));
-    if (auto s = proc.getSample())
+    if (GrainShaperProcessor::isFX())
+        sampleLabel.setText ("Live input from this track", dontSendNotification);
+    else if (auto s = proc.getSample())
         sampleLabel.setText (s->name + "   " + String (s->seconds(), 2) + " s   "
                              + String (roundToInt (s->sampleRate)) + " Hz", dontSendNotification);
     else
@@ -624,7 +715,7 @@ void GrainShaperEditor::paint (Graphics& g)
     g.setFont (FontOptions (22.0f, Font::bold));
     g.drawText ("GRAIN", header.removeFromLeft (76), Justification::centredLeft);
     g.setColour (Pal::text);
-    g.drawText ("SHAPER", header.removeFromLeft (100), Justification::centredLeft);
+    g.drawText (GrainShaperProcessor::isFX() ? "SHAPER FX" : "SHAPER", header.removeFromLeft (130), Justification::centredLeft);
 
     for (auto& [title, r] : sectionRects)
     {
@@ -642,9 +733,13 @@ void GrainShaperEditor::resized()
 {
     auto area = getLocalBounds();
     auto header = area.removeFromTop (46).reduced (16, 9);
-    header.removeFromLeft (180);
-    loadButton.setBounds (header.removeFromLeft (100));
-    header.removeFromLeft (8);
+    const bool fx = GrainShaperProcessor::isFX();
+    header.removeFromLeft (fx ? 210 : 180);
+    if (! fx)
+    {
+        loadButton.setBounds (header.removeFromLeft (100));
+        header.removeFromLeft (8);
+    }
     modeBox.setBounds (header.removeFromLeft (96));
     header.removeFromLeft (6);
     qualityBox.setBounds (header.removeFromLeft (84));
@@ -662,8 +757,13 @@ void GrainShaperEditor::resized()
     snapToggle.setBounds (header.removeFromLeft (112));
 
     area.reduce (12, 0);
-    keyboard.setBounds (area.removeFromBottom (70).reduced (0, 6));
-    keyboard.setKeyWidth ((float) keyboard.getWidth() / 50.0f); // C1..C8 = 50 white keys
+    if (! fx)
+    {
+        keyboard.setBounds (area.removeFromBottom (70).reduced (0, 6));
+        keyboard.setKeyWidth ((float) keyboard.getWidth() / 50.0f); // C1..C8 = 50 white keys
+    }
+    else
+        area.removeFromBottom (10);
 
     waveform.setBounds (area.removeFromTop (160));
     statusLabel.setBounds (waveform.getBounds().reduced (14, 6).removeFromTop (18).removeFromRight (420));
@@ -690,7 +790,11 @@ void GrainShaperEditor::resized()
             for (auto* id : s.ids)
             {
                 auto cell = inner.removeFromLeft (cw);
-                if (String (id) == PID::keyTrack)
+                if (String (id) == PID::hold)
+                    holdToggle.setBounds (cell.withSizeKeepingCentre (cell.getWidth() - 4, 28));
+                else if (String (id) == PID::keyTrack && GrainShaperProcessor::isFX())
+                    originalPitchToggle.setBounds (cell.withSizeKeepingCentre (cell.getWidth() - 2, 28));
+                else if (String (id) == PID::keyTrack)
                 {
                     auto both = cell.withSizeKeepingCentre (cell.getWidth() - 2, 56);
                     keyTrack.setBounds (both.removeFromTop (28));
@@ -709,7 +813,8 @@ void GrainShaperEditor::resized()
                                             { "OUTPUT", { PID::volume }, 1.1f } });
     area.removeFromTop (8);
     layoutRow (area.removeFromTop (rowH), { { "PITCH", { PID::pitch, PID::fine, PID::pitchRandom, PID::detune, PID::keyTrack }, 5.4f },
-                                            { "ENVELOPE", { PID::attack, PID::decay, PID::sustain, PID::release }, 4 },
+                                            fx ? Section { "FX", { PID::mix, PID::hold }, 3 }
+                                               : Section { "ENVELOPE", { PID::attack, PID::decay, PID::sustain, PID::release }, 4 },
                                             { "FILTER", { PID::filterType, PID::cutoff, PID::resonance }, 3 } });
     area.removeFromTop (8);
     rhythm.setBounds (area.withTrimmedBottom (2));

@@ -15,6 +15,8 @@ namespace PID
     inline constexpr const char* loopXfade   = "loopXfade";
     inline constexpr const char* zeroSnap    = "zeroSnap";
     inline constexpr const char* originalPitch = "originalPitch";
+    inline constexpr const char* mix         = "mix";
+    inline constexpr const char* hold        = "hold";
     inline constexpr const char* position    = "position";
     inline constexpr const char* scanMode    = "scanMode";
     inline constexpr const char* scanSpeed   = "scanSpeed";
@@ -70,7 +72,13 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return JucePlugin_Name; }
-    bool acceptsMidi() const override { return true; }
+    bool acceptsMidi() const override { return JucePlugin_WantsMidiInput != 0; }
+
+    /** Grain Shaper FX (audio effect build): processes the track's own audio instead of a loaded sample. */
+    static constexpr bool isFX() noexcept { return JucePlugin_IsSynth == 0; }
+    static constexpr double kLiveWindowSeconds = 4.0;   // how far back Position and Spray reach in the FX
+    /** FX: min/max peaks of the last few seconds of input, oldest first (for the waveform display). */
+    void getLivePeaks (std::vector<std::pair<float, float>>& dest, int buckets) const;
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 2.0; }
@@ -122,6 +130,7 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    static BusesProperties makeBuses();
     void setSampleInternal (gs::SamplePtr s);
     /** The sample converted once to the project's rate (high-quality offline), so playback at the
         original pitch is a straight copy of the source. */
@@ -129,6 +138,14 @@ private:
     std::atomic<double> preparedRate { 0.0 };
     juce::ThreadPool loader { 1 };
     std::atomic<int> loadGeneration { 0 };
+
+    // ---- FX: live input ring buffer
+    std::shared_ptr<gs::SampleData> ring;
+    double ringHead = 0.0;                 // absolute frame number of the next input frame
+    double holdHead = -1.0;
+    std::atomic<double> displayHead { 0.0 };
+    juce::AudioBuffer<float> dryBuf, wetBuf;
+    float lastMix = -1.0f;
     std::unique_ptr<juce::XmlElement> createStateXml();
     bool applyStateXml (const juce::XmlElement& xml);
     juce::String presetName { "Init" };
